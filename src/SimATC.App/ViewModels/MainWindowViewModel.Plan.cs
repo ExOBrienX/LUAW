@@ -313,7 +313,10 @@ public sealed partial class MainWindowViewModel
             if (!f.IsPseudo && f.Ident != p.Destination.Icao)
                 route.Add(new PlanPoint(f.Position, f.Ident));
         }
-        if (p.Destination.Position is { } d)
+        // Si el plan termina en una STAR, desde ahí siguen la STAR y la aproximación dibujadas: la recta al aeropuerto sobraba
+        // (ADR-183, EGKK: una línea punteada de WILLO al aeropuerto, encima del ILS 26L).
+        var endsOnStar = p.Fixes.LastOrDefault(f => !f.IsPseudo && f.Ident != p.Destination.Icao) is { IsSidStar: true };
+        if (p.Destination.Position is { } d && !endsOnStar)
             route.Add(new PlanPoint(d, p.Destination.Icao));
         PlanRoute = route.Count > 1 ? route : null;
     }

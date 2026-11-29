@@ -654,6 +654,13 @@ public sealed class TrafficEngine
                 try
                 {
                     _agents[i].Step(SimClock.TickSeconds);
+                    // ADR-182: el aviso de "liberó la pista" cuando la cola ya está fuera (antes se decía al empezar a salir y la Torre
+                    // seguía viéndolo en la pista: parecía un motor y al aire sin motivo).
+                    if (_agents[i] is { Inbound: true, Phase: DeparturePhase.Taxi, RunwayVacatedLogged: false, OnRunwayInbound: false } v)
+                    {
+                        v.RunwayVacatedLogged = true;
+                        _log(Tr.F("{0}: liberó la pista.", v.Callsign));
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -857,7 +864,7 @@ public sealed class TrafficEngine
                     _agents.Add(ground);
                     _sent.Add((f.SentLights, f.SentEngines));
                     _throttleSent.Add(f.SentThrottle);
-                    _log(Tr.F("{0}: dejó la pista, rueda a su puesto.", f.Callsign));
+                    _log(Tr.F("{0}: sale de la pista, rueda a su puesto.", f.Callsign));
                 }
                 else if (f.Injected)
                 {
@@ -1186,7 +1193,8 @@ public sealed class TrafficEngine
             if (!a.Inbound && a.RunwayIndex == runwayIndex && a.Phase == DeparturePhase.HoldingShort)
                 return true;
         }
-        return false;
+        // Y el piloto en el punto de espera de esa pista (ADR-184): también se le deja el hueco.
+        return _control.Tower.PilotWaitingFor(runwayIndex);
     }
 
     private bool RunwayOccupied(int runwayIndex, AirborneAgent? arrival)

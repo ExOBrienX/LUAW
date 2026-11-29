@@ -222,7 +222,42 @@ vm.InspectorOpen = false;
     Shot("20-radar-a-escala");
     radar.FollowSelected = false;
     vm.SelectedId = null;
+
+    // ADR-182: marcas de pista de cerca (cabecera 17L de SCEL, barras del umbral, zonas de toma y línea central).
+    var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+    var rwy = scel.Runways.First(r => r.Primary.Ident == "17L" || r.Secondary.Ident == "17L");
+    var end17L = rwy.Primary.Ident == "17L" ? rwy.Primary : rwy.Secondary;
+    var look = SimATC.Core.Geo.GeoMath.Destination(end17L.Position, end17L.HeadingTrueDeg, 300);
+    var center = typeof(SimATC.App.Radar.RadarView).GetMethod("ToWorld", flags)!.Invoke(radar, [look])!;
+    typeof(SimATC.App.Radar.RadarView).GetField("_center", flags)!.SetValue(radar, center);
+    typeof(SimATC.App.Radar.RadarView).GetField("_scale", flags)!.SetValue(radar, 0.9);
+    radar.Traffic = [];
+    radar.InvalidateVisual();
+    Pump(600);
+    Shot("22-pista-marcas");
 }
+
+// Ventana de carga terminada con "Modelos que faltan" (ADR-181). TEST DATA: el texto como lo arma la app.
+vm.LoadingModalOpen = true;
+vm.LoadingTitle = SimATC.Core.Text.Tr.F("Rellenando {0}", "SCEL");
+vm.LoadingSummary = SimATC.Core.Text.Tr.F("{0} listo: {1} aviones estacionados ({2} en puertas, {3} de carga, {4} remotos y {5} de aviación general) ", "SCEL", 33, 21, 2, 4, 6);
+vm.MissingModelsText = string.Join(Environment.NewLine,
+    "• " + SimATC.Core.Text.Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; no se estacionaron aviones suyos y sus puestos fueron para otras aerolíneas.", "SKU (Sky Airline)", 15.2, "SCEL"),
+    "• " + SimATC.Core.Text.Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; {3} estacionados con un modelo genérico.", "JAT (JetSMART)", 9.4, "SCEL", 2),
+    "• " + SimATC.Core.Text.Tr.F("{0}, {1:0.#} % de los vuelos de {2}: faltan libreas de algunos de sus tipos; alguno se estacionó con un modelo genérico o de un tipo parecido.", "LAN (LATAM)", 38.0, "SCEL"),
+    SimATC.Core.Text.Tr.T("Para verlas, instala las libreas de esas aerolíneas en AIG (con su gestor) o en FSLTL y vuelve a rellenar el aeropuerto."));
+vm.LoadingDone = true;
+vm.Panel = "radar";
+Shot("21-carga-modelos-que-faltan");
+vm.LoadingModalOpen = false;
+
+// ADR-184: al cargar el plan, si su pista no es la de salidas en uso. TEST DATA: el caso de EGCC (plan 23R, en uso 23L).
+vm.Notice = new NoticeDialog(SimATC.Core.Text.Tr.T("¿Por qué pista sales?"),
+    SimATC.Core.Text.Tr.F("Tu plan sale por la {0}, pero en {1} la pista de salidas en uso es la {2} (por el viento y el tráfico). ", "23R", "EGCC", "23L")
+    + SimATC.Core.Text.Tr.F("Puedes mantener la {0}: el ATC te la da solo a ti y la Torre te deja un hueco entre las llegadas; los demás siguen igual.", "23R"),
+    SimATC.Core.Text.Tr.F("Usar la de LUAW ({0})", "23L"), null, SimATC.Core.Text.Tr.F("Mantener la de mi plan ({0})", "23R"));
+Shot("23-pista-del-plan");
+vm.Notice = null;
 
 // Ventana de pushback (planificador) y panel compacto, cada una en su propia ventana.
 var graph = SimATC.Core.Taxi.TaxiGraph.Build(scel);

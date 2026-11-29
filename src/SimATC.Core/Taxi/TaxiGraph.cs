@@ -546,6 +546,9 @@ public sealed class TaxiGraph
     /// <summary>¿El tramo va a lo largo de una pista (que no sea de reserva usada como calle)?</summary>
     private bool AlongRunway(int from, Edge e) => e.Type == TaxiPathType.Runway && !(Standby(from) && Standby(e.To));
 
+    /// <summary>¿El tramo va a lo largo de una pista (no se rueda por ahí, salvo una de reserva usada de calle)?</summary>
+    public bool IsAlongRunway(int from, int to, TaxiPathType type) => type == TaxiPathType.Runway && !(Standby(from) && Standby(to));
+
     /// <summary>Vecinos de un nodo (para dibujar o recorrer).</summary>
     public IEnumerable<(int To, TaxiPathType Type, string Name)> Neighbors(int node)
     {

@@ -51,6 +51,21 @@ public sealed record AircraftPerformance(
         InitialClimbFpm: 2000, ClimbSpeedKt: 250, ClimbAccelKtPerS: 1.2, ReferenceAglFt: 18,
         TakeoffFlapsPercent: 30);
 
+    /// <summary>
+    /// El despegue según lo cargado (ADR-182, prueba de Marco en EGCC: todos los pesados despegaban al 80 % de la pista): el
+    /// combustible depende del tramo. Pesado: menos de 3500 NM acelera a 3,7 kt/s con Vr 150 (despega a ~1800 m), hasta 6000 NM
+    /// a 3,3 kt/s con Vr 155 (~2100 m), más lejos como siempre (~2440 m). Mediano en tramos de menos de 1000 NM: 4,4 kt/s y
+    /// Vr 140 (~1400 m en vez de ~1600). Sin tramo conocido, igual. APROXIMADO.
+    /// </summary>
+    public static AircraftPerformance ForLeg(AircraftPerformance perf, double legNm) => perf.Category switch
+    {
+        _ when legNm <= 0 || double.IsNaN(legNm) => perf,
+        PerformanceCategory.HeavyJet when legNm < 3500 => perf with { TakeoffAccelKtPerS = 3.7, RotateSpeedKt = 150 },
+        PerformanceCategory.HeavyJet when legNm < 6000 => perf with { TakeoffAccelKtPerS = 3.3, RotateSpeedKt = 155 },
+        PerformanceCategory.MediumJet when legNm < 1000 => perf with { TakeoffAccelKtPerS = 4.4, RotateSpeedKt = 140 },
+        _ => perf,
+    };
+
     /// <summary>Elige la categoría por estela y tipo: H/J = pesado; ATR/Dash = turbohélice; el resto, jet mediano.</summary>
     public static AircraftPerformance For(AircraftModel model)
     {

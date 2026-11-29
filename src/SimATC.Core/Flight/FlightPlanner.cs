@@ -140,6 +140,26 @@ public static class FlightPlanner
     /// Cada esquina de la ruta como el arco que el avión vuela (fly-by, como lo dibuja el ND): las esquinas de los tramos
     /// TF de la carta, los vectores y el motor y al aire. Los arcos que ya vienen densos (RF, giros) no se tocan.
     /// </summary>
+    /// <summary>
+    /// Para el radar (ADR-185): un tramo publicado de la carta con sus esquinas como las vuela el avión (las mismas de
+    /// <see cref="RoundCorners"/>: arcos y la lágrima en una inversión). <paramref name="leadIn"/>: el punto anterior al primero
+    /// (el final del procedimiento que lo precede, p. ej. la STAR antes de la transición), para redondear también esa unión:
+    /// en EGKK la KIDL1G llega a WILLO y la transición vuelve hacia HOLLY, y antes se dibujaba como una punta.
+    /// </summary>
+    public static List<GeoPoint> RoundForDrawing(IReadOnlyList<GeoPoint> points, PathSection section, GeoPoint? leadIn = null)
+    {
+        var input = new List<PathInput>(points.Count + 1);
+        if (leadIn is { } lead)
+            input.Add(new PathInput(lead, "", section));
+        foreach (var p in points)
+            input.Add(new PathInput(p, "", section));
+        var rounded = RoundCorners(input);
+        var result = new List<GeoPoint>(rounded.Count);
+        for (var i = leadIn is null ? 0 : 1; i < rounded.Count; i++)
+            result.Add(rounded[i].Position);
+        return result;
+    }
+
     public static List<PathInput> RoundCorners(List<PathInput> points)
     {
         if (points.Count < 3)
@@ -390,12 +410,18 @@ public static class FlightPlanner
                 // Si la aproximación empieza del otro lado (la STAR termina al sur y el IAF está al norte), Approach da
                 // vectores: viento en cola paralelo a la final y base al inicio de la aproximación (prueba de Marco: SKU80
                 // cruzaba sobre la pista de AMB a PADOP).
+                var starEnd = points.Count;
                 if (approachPoints.Count > 0)
                 {
                     foreach (var d in DownwindJoin(points[^1].Position, approachPoints[0].Position, rwy))
                         points.Add((d, "", PathSection.Approach));
                 }
+                // El atajo solo si la STAR empalma directo con la transición: con viento en cola de por medio, la aproximación
+                // está del otro lado y no hay ida y vuelta (SCEL 17L desde el sur).
+                var joinedDirectly = points.Count == starEnd;
                 points.AddRange(approachPoints);
+                if (joinedDirectly)
+                    CutBackTrack(points, starEnd);
                 // Ángulo de la senda publicado en la carta (si no, 3°).
                 foreach (var leg in approach.FinalLegs)
                 {
@@ -442,6 +468,55 @@ public static class FlightPlanner
     /// (más allá del IAF en el sentido del aterrizaje): viento en cola a 6 NM del eje del lado donde viene, hasta 4 NM antes
     /// del IAF, y base. Vacío si el IAF ya queda por delante (o no está sobre el eje prolongado).
     /// </summary>
+    /// <summary>A esta distancia (NM) de un punto anterior de la STAR, la transición "vuelve" sobre ella.</summary>
+    public const double BackTrackNm = 3;
+
+    /// <summary>
+    /// Corta un ida y vuelta publicado entre el final de la STAR y su transición de aproximación (ADR-183, EGKK: la KIDL1G sube
+    /// de HOLLY a WILLO y la transición WILLO del ILS 26L baja a 22MID, al lado de HOLLY). Si un punto de la aproximación queda
+    /// a menos de <see cref="BackTrackNm"/> de uno anterior de la STAR (no el último), se va directo de ese punto de la STAR al de
+    /// la aproximación, como un "directo" del control. <paramref name="starEnd"/>: cuántos puntos son de la STAR.
+    /// </summary>
+    internal static void CutBackTrack(List<PathInput> points, int starEnd)
+    {
+        if (starEnd < 3 || starEnd >= points.Count)
+            return;
+        // Solo cerca del empalme: los últimos BackTrackWindowNm de la STAR y los primeros de la aproximación (así nunca se salta
+        // una aproximación entera porque la STAR pase cerca de la final).
+        var first = starEnd - 1;
+        for (var back = 0.0; first > 1 && back < BackTrackWindowNm * Nm; first--)
+            back += GeoMath.DistanceM(points[first - 1].Position, points[first].Position);
+        var last = starEnd;
+        for (var ahead = 0.0; last < points.Count - 1 && ahead < BackTrackWindowNm * Nm; last++)
+            ahead += GeoMath.DistanceM(points[last].Position, points[last + 1].Position);
+        for (var i = first; i < starEnd - 1; i++)
+        {
+            for (var j = starEnd + 1; j <= last; j++)
+            {
+                var direct = GeoMath.DistanceM(points[i].Position, points[j].Position);
+                if (direct >= BackTrackNm * Nm || j + 1 >= points.Count)
+                    continue;
+                // Un ida y vuelta de verdad: lo que se quita es un rodeo (3 NM más que el directo) y el empalme no deja un giro
+                // cerrado (SCEL 17L desde el sur: sin esto, "cortaba" y daba 800° de vueltas).
+                var removed = 0.0;
+                for (var k = i; k < j; k++)
+                    removed += GeoMath.DistanceM(points[k].Position, points[k + 1].Position);
+                var inbound = GeoMath.InitialBearingDeg(points[i - 1].Position, points[i].Position);
+                var outbound = GeoMath.InitialBearingDeg(points[j].Position, points[j + 1].Position);
+                if (removed - direct < BackTrackNm * Nm || Math.Abs(GeoMath.AngleDiffDeg(inbound, outbound)) > 100)
+                    continue;
+                {
+                    // De la STAR hasta i y de la aproximación desde j: lo del medio es el ida y vuelta.
+                    points.RemoveRange(i + 1, j - i - 1);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>Hasta cuánto antes y después del empalme (NM) se busca el ida y vuelta.</summary>
+    public const double BackTrackWindowNm = 20;
+
     public static List<GeoPoint> DownwindJoin(GeoPoint from, GeoPoint target, LandingRunway rwy)
     {
         var course = rwy.HeadingDeg;

@@ -114,16 +114,20 @@ public sealed class WorldRoutes
     public int LegCount { get; private set; }
 
     /// <summary>Lee el archivo en flujo y guarda los tramos con origen o destino en <paramref name="zoneAirports"/>.</summary>
-    public static WorldRoutes LoadZone(string path, IReadOnlySet<string> zoneAirports, GeoPoint center, double radiusM)
+    /// <param name="keepForeign">Aerolíneas a las que no se les quitan los tramos de código compartido (las de carga).</param>
+    public static WorldRoutes LoadZone(string path, IReadOnlySet<string> zoneAirports, GeoPoint center, double radiusM,
+        Func<string, bool>? keepForeign = null)
     {
         using var file = File.OpenRead(path);
         using var gz = new GZipStream(file, CompressionMode.Decompress);
         using var reader = new StreamReader(gz);
-        return ParseZone(reader, zoneAirports, center, radiusM);
+        return ParseZone(reader, zoneAirports, center, radiusM, keepForeign);
     }
 
-    public static WorldRoutes ParseZone(TextReader reader, IReadOnlySet<string> zoneAirports, GeoPoint center, double radiusM)
+    public static WorldRoutes ParseZone(TextReader reader, IReadOnlySet<string> zoneAirports, GeoPoint center, double radiusM,
+        Func<string, bool>? keepForeign = null)
     {
+        var zoneLegs = new List<WorldLeg>();
         var routes = new WorldRoutes { Center = center, RadiusM = radiusM };
         var totals = routes._airlineTotals.GetAlternateLookup<ReadOnlySpan<char>>();
         reader.ReadLine(); // encabezado
@@ -139,6 +143,8 @@ public sealed class WorldRoutes
             {
                 var key = ((long)Airline(line) << 32) | (uint)Region(codes.Slice(i, 4));
                 System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(routes._airlineRegions, key, out _)++;
+                var country = ((long)Airline(line) << 32) | (uint)Country(codes.Slice(i, 4));
+                System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(routes._airlineCountries, country, out _)++;
             }
             // Filtro rápido sin asignar: ¿alguno de sus aeropuertos está en la zona?
             var touches = false;
@@ -169,10 +175,35 @@ public sealed class WorldRoutes
             for (var i = 0; i + 1 < list.Length; i++)
             {
                 if (zoneAirports.Contains(list[i]) || zoneAirports.Contains(list[i + 1]))
-                    routes.Add(new WorldLeg(callsign, callsign[..3], list[i], list[i + 1]));
+                    zoneLegs.Add(new WorldLeg(callsign, callsign[..3], list[i], list[i + 1]));
             }
         }
+        // La región de cada aerolínea se sabe recién al final del archivo.
+        foreach (var leg in zoneLegs)
+        {
+            if (routes.IsCodeshare(leg) && keepForeign?.Invoke(leg.Airline) != true)
+                routes.CodeshareLegs++;
+            else
+                routes.Add(leg);
+        }
         return routes;
+    }
+
+    /// <summary>Tramos que no se cargaron por ser de código compartido.</summary>
+    public int CodeshareLegs { get; private set; }
+
+    /// <summary>
+    /// ¿Es un número de código compartido? Un tramo dentro de una región que no es la de la aerolínea (QTR EGLL-EBBR, KAL
+    /// EGLL-LFPG, ETH EGCC-LFML) es el vuelo de otra con su número: ella no opera ahí (reportes de un usuario, ADR-176). Los de
+    /// quinta libertad entre regiones (SIA EGCC-KIAH) quedan.
+    /// </summary>
+    public bool IsCodeshare(WorldLeg leg)
+    {
+        if (leg.Airline.Length < 3 || leg.Origin.Length < 4 || leg.Destination.Length < 4)
+            return false;
+        var region = Region(leg.Origin);
+        var home = HomeOf(leg.Airline);
+        return home != 0 && region == Region(leg.Destination) && region != home;
     }
 
     private void Add(WorldLeg leg)
@@ -192,6 +223,40 @@ public sealed class WorldRoutes
 
     // Cuántas veces toca cada aerolínea cada región (aerolínea en la parte alta, región en la baja).
     private readonly Dictionary<long, int> _airlineRegions = [];
+
+    // Lo mismo por país (ADR-180).
+    private readonly Dictionary<long, int> _airlineCountries = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _homeCountries = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// País aproximado por el prefijo OACI: Estados Unidos (K), Canadá (C) y Australia (Y) de una letra; los demás, sus dos
+    /// primeras letras (EG Reino Unido, LE España, EK Dinamarca). Solo para saber si una aerolínea es de ese país.
+    /// </summary>
+    public static int CountryCode(string icao) => icao.Length >= 2 ? Country(icao) : 0;
+
+    /// <summary>Región (la de <see cref="Region"/>) de un aeropuerto, para saber si un vuelo es intercontinental.</summary>
+    public static int RegionCode(string icao) => icao.Length >= 2 ? Region(icao) : 0;
+
+    private static int Country(ReadOnlySpan<char> icao) => icao[0] is 'K' or 'C' or 'Y' ? icao[0] : icao[0] << 8 | icao[1];
+
+    /// <summary>El país donde más opera la aerolínea, según la base de rutas (0 si no se sabe).</summary>
+    private int HomeCountryOf(string airline) => _homeCountries.GetOrAdd(airline, a =>
+    {
+        if (a.Length < 3)
+            return 0;
+        var id = Airline(a);
+        var (best, count) = (0, 0);
+        foreach (var (key, n) in _airlineCountries)
+        {
+            if (key >> 32 == id && n > count)
+                (best, count) = ((int)(uint)key, n);
+        }
+        return best;
+    });
+
+    /// <summary>¿La aerolínea es de otro país que el aeropuerto? (ADR-180: Sunclass, danesa, en Manchester.)</summary>
+    public bool IsForeign(string airline, string icao) =>
+        icao.Length >= 2 && HomeCountryOf(airline) is var home && home != 0 && home != Country(icao);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _homes = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string), bool> _visits = new();
 

@@ -437,7 +437,7 @@ public partial class MainWindowViewModel
         }
         _landingInUse = landing; // las de llegada abiertas ahora (ATIS y avisos, ADR-102)
         return new DirectorContext(Airport, _graph, runway, UserState?.Position ?? Airport!.Reference, DateTime.UtcNow, parked, busy,
-            EffectiveDensity, LandingRunways: landing);
+            EffectiveDensity, LandingRunways: landing, DepartureRunways: DepartureEnds);
     }
 
     // Llegadas paralelas en curso (ADR-082), con histéresis.

@@ -29,7 +29,8 @@ public sealed record DirectorContext(
     IReadOnlySet<int> BusyStands,
     int Density,
     bool Departures = true,
-    IReadOnlyList<string>? LandingRunways = null);
+    IReadOnlyList<string>? LandingRunways = null,
+    IReadOnlyList<string>? DepartureRunways = null);
 
 /// <summary>
 /// Director del tráfico (etapas 6, 6b y 7, RF-12d; ADR-062): decide qué vuelos existen alrededor del piloto, sin preparar
@@ -270,6 +271,19 @@ public sealed class TrafficDirector
     /// se cierran) reciben una ruta nueva hacia la pista de llegada con menos aviones, desde donde están. No en final ni a
     /// menos de 8 NM. Cuenta además cuántas van a cada pista (para repartir las nuevas).
     /// </summary>
+    /// <summary>
+    /// La salida de pista hacia su puesto y desde la que llega sin media vuelta (ADR-171), también al cambiar de pista en vuelo
+    /// (ADR-184: antes solo al crear la llegada; al pasar a otra pista podía tocarle una salida sin camino a su puesto).
+    /// </summary>
+    private static LandingRunway TowardStand(AirportData airport, DirectorContext ctx, LandingRunway landing, AirborneAgent f)
+    {
+        if (f.StandIndex < 0 || f.StandIndex >= airport.Parkings.Count)
+            return landing;
+        var minRoll = FlightPlanner.MinRolloutM(f.Category);
+        landing = landing.TowardSide(airport.Parkings[f.StandIndex].Position, minRoll);
+        return ctx.Graph is { } g ? FlightPlanner.BestExit(g, landing, f.StandIndex, minRoll) : landing;
+    }
+
     private void ReplanArrivals(AirportData airport, DirectorContext ctx)
     {
         _arrivalsPerRunway.Clear();
@@ -291,6 +305,7 @@ public sealed class TrafficDirector
             var ident = LeastUsedLanding(allowed);
             if (FlightPlanner.LandingFor(airport, ctx.Graph, ident, f.Category) is not { } landing)
                 continue;
+            landing = TowardStand(airport, ctx, landing, f);
             var (path, _, _) = FlightPlanner.Arrival(airport, landing, f.Position, f.HeadingDeg);
             _engine.RequestReroute(f, path, landing);
             _arrivalsPerRunway[ident]++;
@@ -321,8 +336,7 @@ public sealed class TrafficDirector
         }
         if (move is null || FlightPlanner.LandingFor(airport, ctx.Graph, least, move.Category) is not { } to)
             return;
-        if (move.StandIndex >= 0)
-            to = to.TowardSide(airport.Parkings[move.StandIndex].Position, FlightPlanner.MinRolloutM(move.Category));
+        to = TowardStand(airport, ctx, to, move);
         var (newPath, _, _) = FlightPlanner.Arrival(airport, to, move.Position, move.HeadingDeg);
         if (newPath.Count == 0)
             return;
@@ -549,7 +563,8 @@ public sealed class TrafficDirector
         var legs = _routes?.DeparturesFrom(icao);
         if (legs is null || legs.Count == 0)
             return null;
-        return BuildRouteList(icao, [.. legs.Where(l => !Stray(l.Airline, icao))], _airports, a => CargoAt(a, icao));
+        return BuildRouteList(icao, [.. legs.Where(l => !Stray(l.Airline, icao))], _airports, a => CargoAt(a, icao),
+            a => _routes?.IsForeign(a, icao) == true);
     }
 
     /// <summary>¿Una aerolínea de pasajeros que no opera ahí de verdad? (las de carga sí hacen vuelos sueltos).</summary>
@@ -563,7 +578,7 @@ public sealed class TrafficDirector
     public const double SingleCallsignWeight = 0.5;
 
     public static RouteList BuildRouteList(string icao, IReadOnlyList<WorldLeg> legs, WorldAirports airports,
-        Func<string, bool>? cargo = null)
+        Func<string, bool>? cargo = null, Func<string, bool>? foreign = null)
     {
         var here = airports.Find(icao);
         var airlines = legs.GroupBy(l => l.Airline)
@@ -580,6 +595,7 @@ public sealed class TrafficDirector
                 {
                     LegsNm = nm,
                     Weight = destinations.Sum(d => d.Count() > 1 ? 1 : SingleCallsignWeight),
+                    Foreign = foreign?.Invoke(g.Key) == true,
                 };
             })
             .ToList();
@@ -598,7 +614,7 @@ public sealed class TrafficDirector
             {
                 var radius = (WindowNm + 150) * Nm;
                 var zone = _airports.Within(pilot, radius).Select(a => a.Icao).ToHashSet(StringComparer.Ordinal);
-                var routes = WorldRoutes.LoadZone(_routesPath, zone, pilot, radius);
+                var routes = WorldRoutes.LoadZone(_routesPath, zone, pilot, radius, _matcher.IsCargoAirline);
                 var near = _airports.Within(pilot, WindowNm * Nm).Select(a => a.Icao).ToHashSet(StringComparer.Ordinal);
                 // Solo los que de verdad cruzan la ventana (antes: todo lo que tocaba un aeropuerto cercano, y Mendoza-Buenos
                 // Aires llenaba el lado argentino sin acercarse nunca a Chile).
@@ -649,6 +665,13 @@ public sealed class TrafficDirector
     public const double ArrivalsPerRunwayHour = 20;
 
     /// <summary>
+    /// Tope de llegadas por hora en una pista mixta, con cualquier nivel de tráfico (ADR-185): cada llegada deja ~7 NM para una
+    /// salida (<see cref="Flight.ArrivalSequencer.DepartureGapNm"/>), unos 3 min a 140 kt. Es el mismo número que da hoy el
+    /// nivel Promedio, que no cambia; en Alto (150 %) una pista mixta pedía 30. APROXIMADO.
+    /// </summary>
+    public const double MixedArrivalsPerRunwayHour = 20;
+
+    /// <summary>
     /// "Promedio bajo" (pedido de Marco, ADR-130: 0,6; ADR-145: 0,8, con la segunda pista abierta ya no hay esperas): de las
     /// llegadas por hora que dan los horarios reales se pone esta parte.
     /// Con más, llegan desincronizadas y terminan en espera; un cielo con menos aviones y sin esperas se ve más real. APROXIMADO.
@@ -690,7 +713,13 @@ public sealed class TrafficDirector
         {
             peak = Math.Clamp(gates * 0.25 * LowAverage, 1, 12);
         }
-        return peak * factor * Math.Clamp(ctx.Density, 0, 300) / 100.0;
+        var rate = peak * factor * Math.Clamp(ctx.Density, 0, 300) / 100.0;
+        // ADR-185 (EGKK en Alto: 30 por hora a una pista mixta, 7 en espera y 8 movimientos en 30 min): si todas las pistas de
+        // llegada también son de salida, la densidad no pide más de lo que caben con un hueco para una salida entre dos llegadas.
+        if (ctx.LandingRunways is { Count: > 0 } land && ctx.DepartureRunways is { Count: > 0 } dep
+            && land.All(r => dep.Contains(r, StringComparer.OrdinalIgnoreCase)))
+            rate = Math.Min(rate, MixedArrivalsPerRunwayHour * Math.Min(land.Count, 2));
+        return rate;
     }
 
     /// <summary>Llegadas por hora previstas ahora en <paramref name="airport"/> (para dejar puestos libres al estacionar).</summary>
@@ -1399,6 +1428,23 @@ public sealed class TrafficDirector
     }
 
     /// <summary>El tramo (origen y destino) de un vuelo activo por su indicativo, o null.</summary>
+    /// <summary>¿El indicativo está en la base de rutas reales (visto por ADS-B)? Si no, es uno generado (ADR-180).</summary>
+    public bool CallsignKnown(string callsign) => _routes?.ForCallsign(callsign).Count > 0;
+
+    /// <summary>
+    /// Nacional, internacional o intercontinental (por los prefijos OACI de países y regiones) y la distancia en NM, para la
+    /// ficha (ADR-180). Null si no se conoce alguno de los dos aeropuertos.
+    /// </summary>
+    public (FlightScope Scope, double Nm)? ScopeOf(string from, string to)
+    {
+        if (_airports.Find(from) is not { } o || _airports.Find(to) is not { } d)
+            return null;
+        var scope = WorldRoutes.CountryCode(from) == WorldRoutes.CountryCode(to) ? FlightScope.Domestic
+            : WorldRoutes.RegionCode(from) == WorldRoutes.RegionCode(to) ? FlightScope.International
+            : FlightScope.Intercontinental;
+        return (scope, GeoMath.DistanceM(o.Position, d.Position) / Nm);
+    }
+
     public WorldLeg? LegFor(string callsign) => _active.TryGetValue(callsign, out var f) ? f.Leg : null;
 
     /// <summary>El vuelo y la hora de salida de un estacionado, o null si todavía no tiene.</summary>
@@ -1714,9 +1760,10 @@ public sealed class TrafficDirector
         var cargo = isCargo ?? _matcher.IsCargoAirline(leg.Airline);
         var narrow = new List<ModelMatch>();
         var wide = new List<ModelMatch>();
+        var hasWide = !cargo && _matcher.HasWidebody(leg.Airline);
         foreach (var t in types)
         {
-            if (_matcher.MatchOwn(leg.Airline, t, leg.Callsign, cargo, used) is { } m && nm <= TypeReach.MaxNm(m.Model))
+            if (_matcher.MatchOwn(leg.Airline, t, leg.Callsign, cargo, used) is { } m && nm <= TypeReach.MaxNm(m.Model, hasWide))
                 (TypeReach.Wide(m.Model) ? wide : narrow).Add(m);
         }
         if (nm < TypeReach.WideShortNm && narrow.Count > 0 && _rng.NextDouble() >= WideOnShortLeg)
@@ -1763,5 +1810,5 @@ public sealed class TrafficDirector
     /// <summary>¿El tramo está al alcance del modelo?</summary>
     private bool InReach(WorldLeg leg, AircraftModel model) =>
         _airports.Find(leg.Origin) is not { } o || _airports.Find(leg.Destination) is not { } d
-        || GeoMath.DistanceM(o.Position, d.Position) / Nm <= TypeReach.MaxNm(model);
+        || GeoMath.DistanceM(o.Position, d.Position) / Nm <= TypeReach.MaxNm(model, !ModelMatcher.IsCargo(model) && _matcher.HasWidebody(leg.Airline));
 }

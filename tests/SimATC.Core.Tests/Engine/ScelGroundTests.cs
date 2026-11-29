@@ -854,6 +854,29 @@ public class ScelGroundTests
     }
 
     /// <summary>
+    /// ADR-184: el piloto en el punto de espera de una pista (aunque los IA la usen solo para llegar) cuenta como una salida
+    /// esperando, así las llegadas le dejan el hueco; autorizado a despegar, ya no.
+    /// </summary>
+    [Fact]
+    public void A_pilot_at_the_holding_point_counts_as_a_waiting_departure()
+    {
+        var h = new Harness();
+        var tower = h.Engine.Control.Tower;
+        var (r, _) = RunwayEnd("17R");
+        var spot = Scel.Value.Parkings.First(p => p.Name.ToString() == "GateW" && p.Number == 11).Position;
+        h.Bridge.State = h.Bridge.State with { Position = spot, OnGround = true };
+        h.Bridge.Emit();
+        tower.SetPilotHoldingPoint(spot);
+        tower.SetPilot(r, PilotTowerClearance.Ready);
+        Assert.False(tower.PilotWaitingFor(r)); // todavía no llegó al punto de espera
+        h.Run(1);
+        Assert.True(tower.PilotWaitingFor(r));
+        Assert.False(tower.PilotWaitingFor(r == 0 ? 1 : 0));
+        tower.SetPilot(r, PilotTowerClearance.Takeoff);
+        Assert.False(tower.PilotWaitingFor(r));
+    }
+
+    /// <summary>
     /// Prueba de Marco (2026-11-06): con el piloto ya en tierra (en su puesto, cerca de la pista de la que despegó), un IA
     /// no espera "separación con la salida anterior" para siempre: esa separación es solo con el piloto en el aire.
     /// </summary>

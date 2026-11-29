@@ -325,9 +325,12 @@ public static class FlightPlanBuilder
         if (!Plausible(e, fixes, gcNm, out var why))
         {
             Rejected.TryAdd(rejectedKey, 0);
-            log?.Invoke(Tr.F("{0}-{1}: ruta por aerovías descartada ({2}; de {3} ", e.OriginIcao, e.DestinationIcao, why, start.Icao) +
+            // Una línea por par de aeropuertos (ADR-185: se probaban hasta 6 combinaciones de salida y entrada y cada una dejaba
+            // la suya, con 40 fijos: 253 líneas en una sesión).
+            if (Rejected.TryAdd($"log|{e.OriginIcao}-{e.DestinationIcao}", 0))
+                log?.Invoke(Tr.F("{0}-{1}: ruta por aerovías descartada ({2}; de {3} ", e.OriginIcao, e.DestinationIcao, why, start.Icao) +
                         $"({start.Position.LatDeg:0.0},{start.Position.LonDeg:0.0}) a {goalFix.Icao} ({target.LatDeg:0.0},{target.LonDeg:0.0})): " +
-                        string.Join(" ", fixes.Take(40).Select(f => $"{f.Ident}({f.Position.LatDeg:0.0},{f.Position.LonDeg:0.0})")));
+                        string.Join(" ", fixes.Take(12).Select(f => $"{f.Ident}({f.Position.LatDeg:0.0},{f.Position.LonDeg:0.0})")));
             return null;
         }
         return new ResolvedRoute(fixes, RouteText(fixes), "aerovías del simulador");

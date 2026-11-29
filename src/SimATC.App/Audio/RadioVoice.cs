@@ -19,6 +19,17 @@ public sealed class RadioVoice(Action<string> log)
     /// <summary>Pausa (s) entre una transmisión y la siguiente en la misma frecuencia.</summary>
     public const double GapS = 0.4;
 
+    /// <summary>
+    /// ¿Alguna radio del piloto escucha esa frecuencia? (null: no se sabe, se oye todo). ADR-185: al cambiar de frecuencia, lo
+    /// que sonaba en la anterior se corta y lo que tenía en cola no suena (antes seguía hablando encima de la nueva).
+    /// </summary>
+    public Func<int, bool>? Hears { get; set; }
+
+    /// <summary>Cada cuánto se mira si la frecuencia sigue en la radio mientras suena (ms).</summary>
+    private const int HearCheckMs = 150;
+
+    private bool HeardNow(int khz) => khz == Interphone || Hears?.Invoke(khz) != false;
+
     private readonly AudioPlayer _player = new();
     private readonly Dictionary<int, Task> _queues = [];
     private readonly Lock _lock = new();
@@ -107,6 +118,8 @@ public sealed class RadioVoice(Action<string> log)
             }
         }
         var choice = _assigner.For(role, who, language);
+        // Solo se corta lo que se oía al pedirlo: si la radio todavía no informó la frecuencia nueva, igual suena.
+        var heardAtQueue = HeardNow(khz);
         lock (_lock)
         {
             // Con la frecuencia atrasada (simrate alto), solo texto y al instante: el chat no se queda atrás (ADR-077).
@@ -133,7 +146,7 @@ public sealed class RadioVoice(Action<string> log)
         lock (_lock)
         {
             var previous = _queues.TryGetValue(khz, out var p) ? p : Task.CompletedTask;
-            var next = PlayInTurnAsync(previous, synth, who, volume, onStart, radioEffect)
+            var next = PlayInTurnAsync(previous, synth, khz, heardAtQueue, who, volume, onStart, radioEffect)
                 .ContinueWith(_ =>
                 {
                     lock (_lock)
@@ -144,8 +157,8 @@ public sealed class RadioVoice(Action<string> log)
         }
     }
 
-    private async Task PlayInTurnAsync(Task previous, Task<AudioClip?> synth, string who, Func<float> volume, Action<double?> onStart,
-        bool radioEffect)
+    private async Task PlayInTurnAsync(Task previous, Task<AudioClip?> synth, int khz, bool heardAtQueue, string who, Func<float> volume,
+        Action<double?> onStart, bool radioEffect)
     {
         try
         {
@@ -166,18 +179,46 @@ public sealed class RadioVoice(Action<string> log)
         }
         if (clip is not null && radioEffect)
             clip = RadioFilter.Apply(clip, seed: (int)VoiceAssignerHash(who));
+        if (heardAtQueue && !HeardNow(khz))
+            clip = null; // cambió de frecuencia mientras esperaba su turno: solo el texto
         var duration = clip?.DurationS;
         await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => onStart(duration));
         if (clip is null)
             return;
         try
         {
-            await _player.PlayAsync(clip, volume(), CancellationToken.None).ConfigureAwait(false);
-            await Task.Delay(TimeSpan.FromSeconds(GapS)).ConfigureAwait(false);
+            using var cut = new CancellationTokenSource();
+            var watch = heardAtQueue ? WatchFrequencyAsync(khz, cut) : Task.CompletedTask;
+            await _player.PlayAsync(clip, volume(), cut.Token).ConfigureAwait(false);
+            var wasCut = cut.IsCancellationRequested;
+            await cut.CancelAsync().ConfigureAwait(false);
+            await watch.ConfigureAwait(false);
+            if (!wasCut)
+                await Task.Delay(TimeSpan.FromSeconds(GapS)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             log(Tr.F("Voz: no se pudo reproducir ({0}).", ex.Message));
+        }
+    }
+
+    /// <summary>Mientras suena: si ninguna radio escucha ya esa frecuencia, corta la reproducción.</summary>
+    private async Task WatchFrequencyAsync(int khz, CancellationTokenSource cut)
+    {
+        try
+        {
+            while (!cut.IsCancellationRequested)
+            {
+                await Task.Delay(HearCheckMs, cut.Token).ConfigureAwait(false);
+                if (!HeardNow(khz))
+                {
+                    await cut.CancelAsync().ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 

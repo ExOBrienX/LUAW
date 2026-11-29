@@ -168,8 +168,8 @@ public sealed class ArrivalSequencer
             if (n == _order.Length)
                 Array.Resize(ref _order, n * 2); // solo si hay más llegadas que nunca
             var j = n++;
-            var d = a.RemainingM;
-            while (j > 0 && _order[j - 1]!.RemainingM > d)
+            var d = a.SequenceM;
+            while (j > 0 && _order[j - 1]!.SequenceM > d)
             {
                 _order[j] = _order[j - 1];
                 j--;

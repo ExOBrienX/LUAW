@@ -282,6 +282,35 @@ public class AirborneAgentTests
         Assert.Equal(0, a.SequenceSpeedKt);
     }
 
+    /// <summary>
+    /// ADR-185 (EGKK): un avión en espera no le quita el primer lugar a uno que vuela a la misma distancia (dentro de 3 NM) ni
+    /// se lo turna mientras da vueltas en el circuito: antes salía de la espera y mandaba a esperar al que venía volando.
+    /// </summary>
+    [Fact]
+    public void A_holding_arrival_stays_behind_one_flying_at_a_similar_distance()
+    {
+        var l = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17R", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l, North);
+        var heading = GeoMath.InitialBearingDeg(North, Scel.Value.Reference);
+        var flying = new AirborneAgent("LAN205", "LAN", "A320", "SCDA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, heading, 420, 0, 35_000, l) { ControlledArrival = true };
+        var holding = new AirborneAgent("SKU101", "SKU", "A320", "SCDA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, heading, 420, 0, 35_000, l) { ControlledArrival = true };
+        for (var t = 0.0; t < 20; t += 0.1)
+            holding.Step(0.1); // ~1,5 NM más adelante
+        Assert.True(holding.RemainingM < flying.RemainingM);
+        holding.Hold();
+        var seq = new ArrivalSequencer();
+        for (var i = 0; i < 60; i++) // un minuto: el de adelante todavía no tiene el hueco para que salga de la espera
+        {
+            seq.Update([holding, flying], (_, _) => false);
+            Assert.Equal(FlightPhase.Holding, holding.Phase);
+            Assert.NotEqual(FlightPhase.Holding, flying.Phase);
+            holding.Step(1);
+            flying.Step(1);
+        }
+    }
+
     /// <summary>ADR-082 (AIP SCEL 2.1): 17L y 17R son paralelas; la demanda abre y cierra la segunda pista con histéresis.</summary>
     [Fact]
     public void Parallel_arrivals_at_scel_by_demand()

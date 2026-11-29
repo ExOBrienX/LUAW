@@ -132,6 +132,19 @@ public sealed partial class ModelMatcher
         return any;
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _hasWide = new(StringComparer.Ordinal);
+
+    /// <summary>¿Tiene la aerolínea algún fuselaje ancho de pasajeros con su librea? Entonces sus vuelos largos van en uno (ADR-176).</summary>
+    public bool HasWidebody(string airline) => _hasWide.GetOrAdd(airline.Trim().ToUpperInvariant(), a =>
+    {
+        foreach (var t in TypesFor(a))
+        {
+            if (MatchOwn(a, t, a, cargo: false) is { } m && TypeReach.Wide(m.Model))
+                return true;
+        }
+        return false;
+    });
+
     /// <summary>
     /// Un modelo propio de la aerolínea, de ese tipo y de esa clase (carga o pasajeros), o null: no cae a uno genérico ni a un
     /// carguero para un vuelo de pasajeros (ADR-166).

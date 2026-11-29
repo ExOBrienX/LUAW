@@ -27,18 +27,30 @@ public sealed partial class RadarView
     private static Bitmap Load(string name) =>
         new(AssetLoader.Open(new Uri($"avares://LUAW/Assets/Planes/{name}.png")));
 
-    /// <summary>Envergadura en pantalla (px) desde la que se dibuja a escala en vez de la flecha.</summary>
-    private const double MinScaledSpanPx = 16;
+    /// <summary>
+    /// Envergadura mínima en pantalla (px): de lejos la silueta queda de este tamaño (antes, una flecha); de cerca, a escala real
+    /// (ADR-182, pedido de Marco: que siempre se vea el dibujo del avión).
+    /// </summary>
+    private const double MinIconSpanPx = 18;
+
+    /// <summary>Envergadura supuesta (m) si no se conoce la del modelo.</summary>
+    private static double DefaultSpanM(AircraftShape shape) => shape switch
+    {
+        AircraftShape.Light => 11,
+        AircraftShape.Turboprop => 27,
+        AircraftShape.Bizjet => 16,
+        AircraftShape.Wide => 60,
+        AircraftShape.Quad => 68,
+        _ => 35,
+    };
 
     /// <summary>
-    /// Dibuja el avión a su tamaño real, centrado en su posición y girado a su rumbo, si con este zoom queda más grande que
-    /// la flecha; si no, devuelve false (se dibuja la flecha de siempre).
+    /// Dibuja el avión centrado en su posición y girado a su rumbo: a su tamaño real si con este zoom queda más grande que
+    /// <see cref="MinIconSpanPx"/>, y si no, de ese tamaño. Devuelve false solo si la silueta no se pudo cargar.
     /// </summary>
     private bool DrawToScale(DrawingContext ctx, Point p, double headingDeg, double wingspanM, AircraftShape shape, IBrush fill)
     {
-        var spanPx = wingspanM * _scale;
-        if (wingspanM <= 0 || spanPx < MinScaledSpanPx)
-            return false;
+        var spanPx = Math.Max((wingspanM > 0 ? wingspanM : DefaultSpanM(shape)) * _scale, MinIconSpanPx);
         var kind = (int)shape;
         var sprite = Sprites.Value[kind];
         var lengthPx = spanPx * sprite.PixelSize.Height / sprite.PixelSize.Width;

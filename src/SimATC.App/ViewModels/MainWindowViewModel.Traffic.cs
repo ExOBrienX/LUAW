@@ -145,18 +145,31 @@ public sealed partial class MainWindowViewModel
     [RelayCommand]
     private void RemoveAircraft(TrafficRow row)
     {
-        if (row.IsParked)
-        {
-            if (_parked.Release(row.ObjectId) is not null)
-                _bridge.Remove(row.ObjectId);
-        }
+        // Estacionado o de decoración (que no tiene "Lanzar"): se suelta de la lista; si no, es uno en movimiento. Antes se
+        // miraba IsParked, que es falso en la decoración, y "Quitar" no hacía nada (reporte de un usuario, ADR-176).
+        if (_parked.Release(row.ObjectId) is not null)
+            _bridge.Remove(row.ObjectId);
         else
-        {
             _engine?.RequestRemove(row.ObjectId);
-        }
         if (SelectedId == row.ObjectId)
             SelectedId = null;
         Log(Tr.F("{0}: quitado desde la tabla de tráfico.", row.Callsign));
+        RefreshTraffic();
+    }
+
+    /// <summary>
+    /// Desde la tarjeta del radar: abre Tráfico con ese avión a la vista y su ficha desplegada, para quitarlo o lanzarlo
+    /// (pedido de un usuario, ADR-176). Sin filtros que lo escondan.
+    /// </summary>
+    [RelayCommand]
+    private void ShowInTraffic()
+    {
+        if (SelectedId is not { } id)
+            return;
+        TrafficSearch = "";
+        SelectedTrafficFilter = TrafficFilters[0];
+        _expandedId = id;
+        Panel = "traffic";
         RefreshTraffic();
     }
 
@@ -208,7 +221,7 @@ public sealed partial class MainWindowViewModel
                 var phase = _director?.ScheduleFor(p.ObjectId) is { } sch
                     ? Tr.F("{0} → {1} · sale {2:HH:mm} UTC", sch.Callsign, sch.Destination, sch.Std)
                     : p.Aircraft.Decor ? Tr.T("decoración (no sale)")
-                    : p.IsParkedAtc ? Tr.T("estacionado (pasarela)") : "estacionado";
+                    : p.IsParkedAtc ? Tr.T("estacionado (pasarela)") : Tr.T("estacionado");
                 // La decoración no se puede lanzar (ADR-109): sin el botón de salida.
                 AddRow(rows, search, new TrafficRowData(p.ObjectId, p.Aircraft.TailNumber, p.Aircraft.Type,
                     p.Aircraft.Airline.Length > 0 ? p.Aircraft.Airline : "GA",

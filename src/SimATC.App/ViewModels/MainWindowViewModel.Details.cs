@@ -97,6 +97,7 @@ public partial class MainWindowViewModel
                     rows.Add(new(Tr.T("Fuente"), RouteSourceText(fp.Source)));
                 AddPlanReasons(rows, _director?.PlanForCallsign(f.Callsign));
                 rows.Add(new(Tr.T("Modelo"), f.Model?.Title ?? "—", Tr.T("Avión")));
+                AddWhyRows(rows, f.Airline, f.TypeDesignator, null, f.Origin, f.Destination, f.Callsign, null, false, f.Model);
 
                 // Fijos de la carta (y el destino), con lo previsto y la hora estimada.
                 var here = f.RemainingM;
@@ -128,6 +129,11 @@ public partial class MainWindowViewModel
                 }
                 rows.Add(new(Tr.T("Calles"), d.Taxiways.Count > 0 ? string.Join(", ", d.Taxiways) : Tr.T("calles sin nombre"), rows.Count == 0 ? group : null));
                 rows.Add(new(Tr.T("Gases"), Tr.F("{0:0} %", d.ThrottlePercent)));
+                if (!d.Inbound && _flights.TryGetValue(id, out var info))
+                {
+                    AddWhyRows(rows, info.Aircraft.Airline, info.Aircraft.Type, info.Aircraft.Match, Airport?.Icao,
+                        _director?.LegFor(d.Callsign)?.Destination, d.Callsign, info.Aircraft.Parking, false);
+                }
                 break;
             }
             default:
@@ -168,6 +174,8 @@ public partial class MainWindowViewModel
                     {
                         rows.Add(new(Tr.T("Vuelo"), _settings.AutoTraffic ? Tr.T("sin asignar todavía") : Tr.T("tráfico automático apagado"), Tr.T("Próximo vuelo")));
                     }
+                    var next = _director?.ScheduleFor(id);
+                    AddWhyRows(rows, a.Airline, a.Type, a.Match, Airport?.Icao, next?.Destination, next?.Callsign, a.Parking, a.Decor);
                 }
                 break;
         }

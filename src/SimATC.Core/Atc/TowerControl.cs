@@ -234,6 +234,16 @@ public sealed class TowerControl
         }
     }
 
+    /// <summary>
+    /// ¿El piloto espera en el punto de espera de esa pista, todavía sin autorización para despegar? Entonces las llegadas a
+    /// ella dejan el hueco de una salida (ADR-184: sale por la pista de su plan aunque los IA la usen solo para llegar).
+    /// </summary>
+    public bool PilotWaitingFor(int runwayIndex)
+    {
+        lock (_pilotLock)
+            return runwayIndex >= 0 && _pilotRunway == runwayIndex && _pilotQueuedAt is not null && _pilotClearance != PilotTowerClearance.Takeoff;
+    }
+
     /// <summary>Posición del piloto (en tierra o en el aire), la fija el motor en cada cuadro; null si no se sabe.</summary>
     public GeoPoint? PilotPosition { get; set; }
 

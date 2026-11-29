@@ -276,6 +276,18 @@ public partial class MainWindow : Window
             vm.AddModelFolder(path);
     }
 
+    private async void OnCopyMissingModels(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm && Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(vm.MissingModelsText.Length > 0 ? vm.MissingModelsText : vm.MissingModelsReport());
+    }
+
+    private async void OnCopyDiagMissingModels(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm && Clipboard is { } clipboard && vm.DiagMissingModels.Length > 0)
+            await clipboard.SetTextAsync(vm.DiagMissingModels);
+    }
+
     private async void OnCopyLog(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainWindowViewModel vm && Clipboard is { } clipboard)

@@ -106,7 +106,54 @@ public sealed partial class MainWindowViewModel
             return;
         TrafficProgress = 100;
         LoadingSummary = summary;
+        MissingModelsText = MissingModelsReport();
         LoadingDone = true;
+    }
+
+    /// <summary>"Modelos que faltan" (ADR-181): aerolíneas de aquí sin libreas instaladas y qué se hizo; vacío si no falta nada.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasMissingModels))]
+    public partial string MissingModelsText { get; set; } = "";
+
+    public bool HasMissingModels => MissingModelsText.Length > 0;
+
+    /// <summary>El mismo informe en Diagnóstico, a pedido.</summary>
+    [ObservableProperty]
+    public partial string DiagMissingModels { get; set; } = "";
+
+    [RelayCommand]
+    private void CheckMissingModels()
+    {
+        if (_routes is null || _matcher is null || Airport is null)
+        {
+            DiagMissingModels = Tr.T("Inicia el tráfico en un aeropuerto para revisarlo.");
+            return;
+        }
+        var text = MissingModelsReport();
+        DiagMissingModels = text.Length > 0 ? text : Tr.T("Todas las aerolíneas de este aeropuerto tienen modelos instalados.");
+    }
+
+    /// <summary>El texto del recuadro, en el idioma de la interfaz (también lo usa Diagnóstico).</summary>
+    public string MissingModelsReport()
+    {
+        if (_routes is null || _matcher is null || Airport is not { } ap)
+            return "";
+        var report = Core.Traffic.MissingModels.Report(_routes, _matcher, [.. _parked.Snapshot().Select(p => p.Aircraft)]);
+        if (report.Count == 0)
+            return "";
+        var lines = new List<string>();
+        foreach (var m in report)
+        {
+            var name = _airlines.Find(m.Icao) is { Name.Length: > 0 } e ? $"{m.Icao} ({e.Name})" : m.Icao;
+            lines.Add("• " + m.Kind switch
+            {
+                Core.Traffic.MissingKind.NotParked => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; no se estacionaron aviones suyos y sus puestos fueron para otras aerolíneas.", name, m.SharePct, ap.Icao),
+                Core.Traffic.MissingKind.Generic => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; {3} estacionados con un modelo genérico.", name, m.SharePct, ap.Icao, m.Parked),
+                _ => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: faltan libreas de algunos de sus tipos; alguno se estacionó con un modelo genérico o de un tipo parecido.", name, m.SharePct, ap.Icao),
+            });
+        }
+        lines.Add(Tr.T("Para verlas, instala las libreas de esas aerolíneas en AIG (con su gestor) o en FSLTL y vuelve a rellenar el aeropuerto."));
+        return string.Join(Environment.NewLine, lines);
     }
 
     [RelayCommand]

@@ -194,6 +194,24 @@ public sealed partial class VatsimRouteStore
         }
     }
 
+    /// <summary>
+    /// Cuántas veces se vio ese tipo con esa aerolínea en el par (<paramref name="to"/> null: en cualquiera de
+    /// <paramref name="destinations"/>), y si se vio en la aerolínea. Para la ficha "por qué este avión" (ADR-180).
+    /// </summary>
+    public (int OnRoute, bool InAirline) Seen(string airline, string from, string? to, IReadOnlyList<string> destinations, string type)
+    {
+        lock (_lock)
+        {
+            var route = 0;
+            foreach (var d in to is null ? destinations : [to])
+            {
+                if (_types.TryGetValue(TypeKey(airline, from, d), out var pair) && pair.TryGetValue(type, out var s))
+                    route += s;
+            }
+            return (route, _types.TryGetValue(airline, out var all) && all.ContainsKey(type));
+        }
+    }
+
     /// <summary>Lo mismo para un avión estacionado, que puede salir a cualquiera de esos destinos.</summary>
     public double TypeWeight(string airline, string from, IReadOnlyList<string> destinations, string type)
     {

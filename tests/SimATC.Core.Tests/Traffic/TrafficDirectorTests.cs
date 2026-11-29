@@ -239,4 +239,24 @@ public class TrafficDirectorTests
         Assert.True(two > one * 1.15, $"una pista {one:0.0}, dos {two:0.0}");
         Assert.True(two <= TrafficDirector.ArrivalsPerRunwayHour * 2);
     }
+
+    /// <summary>
+    /// ADR-185 (EGKK en Alto): una pista mixta no recibe más llegadas por hora que las que caben dejando hueco a las salidas,
+    /// con cualquier densidad; una pista solo de llegadas sigue como antes.
+    /// </summary>
+    [Fact]
+    public void A_mixed_runway_caps_arrivals_at_high_density()
+    {
+        DirectorContext Ctx(IReadOnlyList<string> departures, int density) => new(Scel.Value, null, null, Scel.Value.Reference,
+            new DateTime(2026, 11, 6, 16, 0, 0, DateTimeKind.Utc), [], new HashSet<int>(), density)
+        {
+            LandingRunways = ["17L"], DepartureRunways = departures,
+        };
+        var mixedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L"], 150), 100_000);
+        var segregatedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17R"], 150), 100_000);
+        var mixedAverage = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L"], 100), 100_000);
+        Assert.Equal(TrafficDirector.MixedArrivalsPerRunwayHour, mixedHigh, 3);
+        Assert.Equal(TrafficDirector.ArrivalsPerRunwayHour * 1.5, segregatedHigh, 3);
+        Assert.Equal(TrafficDirector.ArrivalsPerRunwayHour, mixedAverage, 3); // Promedio no cambia
+    }
 }

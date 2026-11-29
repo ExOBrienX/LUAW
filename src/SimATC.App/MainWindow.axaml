@@ -1207,6 +1207,21 @@
                             </StackPanel>
                         </Border>
                     </Grid>
+                    <!-- Modelos que faltan (ADR-181): lo mismo que la ventana de carga, a pedido -->
+                    <Border Classes="card" Padding="14">
+                        <StackPanel Spacing="8">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="small" Content="{app:T 'Revisar'}" Command="{Binding CheckMissingModelsCommand}"
+                                            ToolTip.Tip="{app:T 'Qué aerolíneas de este aeropuerto no tienen libreas instaladas'}" />
+                                    <Button Classes="small" Content="{app:T 'Copiar'}" Click="OnCopyDiagMissingModels" />
+                                </StackPanel>
+                                <TextBlock Classes="h2" Text="{app:T 'Modelos que faltan'}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <TextBox Text="{Binding DiagMissingModels, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                                     MaxHeight="160" FontSize="12" IsVisible="{Binding DiagMissingModels, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </StackPanel>
+                    </Border>
                     <Expander Header="{app:T 'Herramientas de prueba del tráfico (desarrollo)'}" HorizontalAlignment="Stretch" IsVisible="{Binding IsDeveloperBuild}">
                     <Grid ColumnDefinitions="*,16,*">
                         <Border Classes="card" Padding="14">
@@ -1337,6 +1352,22 @@
                     <Border IsVisible="{Binding LoadingDone}" Background="#14FFFFFF" CornerRadius="6" Padding="12,10">
                         <TextBlock Text="{Binding LoadingSummary}" TextWrapping="Wrap" Foreground="{StaticResource TextMain}" />
                     </Border>
+                    <!-- Modelos que faltan (ADR-181): aerolíneas de aquí sin libreas instaladas y qué se hizo en su lugar -->
+                    <StackPanel Spacing="6">
+                        <StackPanel.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="LoadingDone" />
+                                <Binding Path="HasMissingModels" />
+                            </MultiBinding>
+                        </StackPanel.IsVisible>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Classes="small" Content="{app:T 'Copiar'}" Click="OnCopyMissingModels"
+                                    ToolTip.Tip="{app:T 'Copiar la lista para buscar esas libreas'}" />
+                            <TextBlock Text="{app:T 'Modelos que faltan'}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBox Text="{Binding MissingModelsText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                                 MaxHeight="180" FontSize="12" />
+                    </StackPanel>
                     <Button Classes="primary" Content="{app:T 'OK'}" HorizontalAlignment="Right" MinWidth="96" IsDefault="True"
                             IsVisible="{Binding LoadingDone}" Command="{Binding CloseLoadingModalCommand}" />
                 </StackPanel>

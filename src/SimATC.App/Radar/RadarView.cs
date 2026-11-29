@@ -652,6 +652,7 @@ public sealed partial class RadarView : Control
                 ctx.DrawGeometry(DepartureRunwayBrush, null, _departureRunways);
             if (_mixedRunways is not null)
                 ctx.DrawGeometry(MixedRunwayBrush, null, _mixedRunways);
+            DrawRunwayMarkings(ctx);
         }
 
         if (ShowPlan && PlanRoute is { Count: > 1 } plan)
@@ -810,16 +811,19 @@ public sealed partial class RadarView : Control
             ProcedureKind.SidRecommended => (RecommendedDashPen, RecommendedDashPen, RecommendedBrush),
             _ => (ApproachPen, ApproachDashPen, ApproachBrush),
         };
-        foreach (var seg in line.Shape.Segments)
+        var rounded = RoundedSegments(line);
+        for (var s = 0; s < line.Shape.Segments.Count; s++)
         {
-            if (seg.Points.Count < 2)
+            var seg = line.Shape.Segments[s];
+            var points = rounded[s];
+            if (points.Count < 2)
                 continue;
             var geo = new StreamGeometry();
             using (var g = geo.Open())
             {
-                g.BeginFigure(ToScreen(ToWorld(seg.Points[0])), false);
-                for (var i = 1; i < seg.Points.Count; i++)
-                    g.LineTo(ToScreen(ToWorld(seg.Points[i])));
+                g.BeginFigure(ToScreen(ToWorld(points[0])), false);
+                for (var i = 1; i < points.Count; i++)
+                    g.LineTo(ToScreen(ToWorld(points[i])));
                 g.EndFigure(false);
             }
             ctx.DrawGeometry(null, seg.Approximate ? dashed : pen, geo);
@@ -839,6 +843,61 @@ public sealed partial class RadarView : Control
             if (showConstraints && w.Constraints.Length > 0)
                 ctx.DrawText(Text(w.Constraints, ConstraintBrush), new Point(s.X + 6, s.Y + 5));
         }
+    }
+
+    // Los tramos de cada procedimiento con sus giros (ADR-185), calculados una vez por lista de procedimientos.
+    private IReadOnlyList<ProcedureLine>? _roundedFor;
+    private readonly Dictionary<ProcedureLine, List<List<GeoPoint>>> _rounded = [];
+
+    /// <summary>
+    /// Los tramos de la línea como los vuela el avión: arcos en las esquinas publicadas y la lágrima en una inversión, también
+    /// en la unión con el procedimiento anterior (STAR → transición). Los tramos aproximados ya traen sus giros.
+    /// </summary>
+    private List<List<GeoPoint>> RoundedSegments(ProcedureLine line)
+    {
+        if (!ReferenceEquals(_roundedFor, Procedures))
+        {
+            _roundedFor = Procedures;
+            _rounded.Clear();
+        }
+        if (_rounded.TryGetValue(line, out var cached))
+            return cached;
+        var section = line.Kind switch
+        {
+            ProcedureKind.Star => Core.Flight.PathSection.Star,
+            ProcedureKind.Approach => Core.Flight.PathSection.Approach,
+            _ => Core.Flight.PathSection.Sid,
+        };
+        var result = new List<List<GeoPoint>>(line.Shape.Segments.Count);
+        for (var s = 0; s < line.Shape.Segments.Count; s++)
+        {
+            var seg = line.Shape.Segments[s];
+            if (seg.Approximate || seg.Points.Count < 2)
+            {
+                result.Add([.. seg.Points]);
+                continue;
+            }
+            var lead = s == 0 ? LeadInFor(line, seg.Points[0]) : null;
+            result.Add(Core.Flight.FlightPlanner.RoundForDrawing(seg.Points, section, lead));
+        }
+        _rounded[line] = result;
+        return result;
+    }
+
+    /// <summary>El punto anterior a <paramref name="start"/> en otro procedimiento que termina ahí (a menos de 200 m), o null.</summary>
+    private GeoPoint? LeadInFor(ProcedureLine line, GeoPoint start)
+    {
+        if (Procedures is not { } all)
+            return null;
+        foreach (var other in all)
+        {
+            if (ReferenceEquals(other, line) || other.Kind == ProcedureKind.SidRecommended || other.Shape.Segments.Count == 0)
+                continue;
+            var last = other.Shape.Segments[^1];
+            if (!last.Approximate && last.Points.Count >= 2 && GeoMath.DistanceM(last.Points[^1], start) < 200)
+                return last.Points[^2];
+        }
+        return null;
     }
 
     /// <summary>Ruta del plan de vuelo: línea violeta punteada, con arcos en los giros, y los nombres de los puntos.</summary>
@@ -935,6 +994,7 @@ public sealed partial class RadarView : Control
     {
         _taxiGeometry = null;
         _runwayGeometry = null;
+        _runwayMarkings = null;
         _parkings = [];
         _holds = [];
         _runwayLabels = [];
@@ -1035,6 +1095,8 @@ public sealed partial class RadarView : Control
 
         var runways = new StreamGeometry();
         var labels = new List<(Point, FormattedText)>();
+        var markingGeometry = new StreamGeometry();
+        using (var markings = markingGeometry.Open())
         using (var g = runways.Open())
         {
             foreach (var r in airport.Runways)
@@ -1052,11 +1114,13 @@ public sealed partial class RadarView : Control
 
                 // Etiquetas un poco antes de cada extremo, del lado de afuera.
                 var unit = along / len;
+                AddRunwayMarkings(markings, a, unit, new Vector(-unit.Y, unit.X), len, r.WidthM);
                 labels.Add((a - unit * 120, Text(r.Primary.Ident, TextBrush)));
                 labels.Add((b + unit * 120, Text(r.Secondary.Ident, TextBrush)));
             }
         }
         _runwayGeometry = runways;
+        _runwayMarkings = markingGeometry;
         _runwayLabels = [.. labels];
 
         _parkings = [.. airport.Parkings.Where(p => p.Type != ParkingType.Vehicle).Select(p => ToWorld(p.Position))];

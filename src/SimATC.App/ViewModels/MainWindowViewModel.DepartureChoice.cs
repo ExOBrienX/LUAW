@@ -19,17 +19,20 @@ public sealed partial class MainWindowViewModel
     private (string Runway, string? Sid)? _rec;
 
     /// <summary>La pista y la SID que elegiría LUAW ahora (null si no aplica: sin plan, en otro aeropuerto o ya autorizado).</summary>
-    private (string Runway, string? Sid)? RecommendedDeparture()
+    private (string Runway, string? Sid)? RecommendedDeparture() => Recommended(_useAtcDeparture);
+
+    /// <summary>Con <paramref name="atcOnly"/>, solo entre las de salidas en uso (sin la del plan aunque esté en el sentido del viento).</summary>
+    private (string Runway, string? Sid)? Recommended(bool atcOnly)
     {
         if (Plan is not { } p || Airport is not { } ap || _graph is not { } g || _originData is null
             || !string.Equals(p.Origin.Icao, ap.Icao, StringComparison.OrdinalIgnoreCase)
             || _session is { Clearance: not null } || DepartureEnds is not { Count: > 0 } atcEnds)
             return null;
         // La del plan si está en uso (ADR-127: aunque los IA la usen para llegar); si no, las de salida.
-        IReadOnlyList<string> ends = PlanDepartureRunwayInUse() is { } inUse ? [inUse] : atcEnds;
+        IReadOnlyList<string> ends = !atcOnly && PlanDepartureRunwayInUse() is { } inUse ? [inUse] : atcEnds;
         // Se recalcula solo si cambian las pistas en uso, el plan o el avión se movió (busca rutas de rodaje).
         var pos = UserState?.Position;
-        var key = $"{string.Join(",", ends)}|{p.Origin.PlannedRunway}|{p.SidIdent}|{Math.Round((pos?.LatDeg ?? 0) * 2000)}|{Math.Round((pos?.LonDeg ?? 0) * 2000)}";
+        var key = $"{atcOnly}|{string.Join(",", ends)}|{p.Origin.PlannedRunway}|{p.SidIdent}|{Math.Round((pos?.LatDeg ?? 0) * 2000)}|{Math.Round((pos?.LonDeg ?? 0) * 2000)}";
         if (key == _recKey)
             return _rec;
         var runway = DepartureChoice.Runway(g, ap, pos, fromStand: true, UserState?.HeadingTrueDeg, ends, p.Origin.PlannedRunway);
@@ -55,7 +58,7 @@ public sealed partial class MainWindowViewModel
     [RelayCommand]
     private void UseAtcDeparture()
     {
-        if (RecommendedDeparture() is not { } r)
+        if (Recommended(atcOnly: true) is not { } r)
             return;
         _useAtcDeparture = true;
         Log(Tr.F("Salida: usas la de LUAW ({0}{1}) en vez de la del plan.", r.Runway, (r.Sid is { } s ? $", {s}" : "")));
@@ -65,10 +68,41 @@ public sealed partial class MainWindowViewModel
     private void OnDepartureChoiceChanged()
     {
         _atcProceduresKey = null; // el radar vuelve a dibujar
+        SyncPlanSelections(); // el panel del plan muestra ya la SID de LUAW (antes, al segundo siguiente)
         BuildProcedureLines();
         OnPropertyChanged(nameof(ShowDepartureRecommendation));
         OnPropertyChanged(nameof(DepartureRecommendationText));
         UpdatePlanViews();
+    }
+
+    // El plan (indicativo, origen y pista) por el que ya se preguntó (una vez por plan).
+    private string? _askedDepartureFor;
+
+    /// <summary>
+    /// Al cargar el plan (ADR-184, idea de Marco): si su pista de salida no es la de salidas en uso, pregunta una vez cuál usar.
+    /// "Usar la de LUAW" es lo mismo que el botón de la tarjeta del ATC; "Mantener la de mi plan" deja todo como está: si esa
+    /// pista está en el sentido del viento (aunque los IA la usen para llegar), el ATC se la da solo al piloto y la Torre le deja
+    /// un hueco entre las llegadas; si no, el ATC igual dará la de salidas en uso.
+    /// </summary>
+    private void AskDepartureRunwayOnce()
+    {
+        if (Plan is not { Origin.PlannedRunway: { } planned } p || Notice is not null || _useAtcDeparture
+            || Recommended(atcOnly: true) is not { } rec || string.Equals(rec.Runway, planned, StringComparison.OrdinalIgnoreCase))
+            return;
+        var key = $"{p.Callsign}|{p.Origin.Icao}|{planned}";
+        if (key == _askedDepartureFor)
+            return;
+        _askedDepartureFor = key;
+        var usable = PlanDepartureRunwayInUse() is not null;
+        var text = Tr.F("Tu plan sale por la {0}, pero en {1} la pista de salidas en uso es la {2} (por el viento y el tráfico). ", planned, p.Origin.Icao, rec.Runway)
+                   + (usable
+                       ? Tr.F("Puedes mantener la {0}: el ATC te la da solo a ti y la Torre te deja un hueco entre las llegadas; los demás siguen igual.", planned)
+                       : Tr.F("La {0} no está en uso con este viento: si la mantienes, el ATC igual te dará la {1}.", planned, rec.Runway));
+        Notice = new NoticeDialog(Tr.T("¿Por qué pista sales?"), text, Tr.F("Usar la de LUAW ({0})", rec.Runway), UseAtcDeparture,
+            Tr.F("Mantener la de mi plan ({0})", planned))
+        {
+            OnSecondary = () => Log(Tr.F("Salida: mantienes la del plan ({0}).", planned)),
+        };
     }
 
     /// <summary>La pista que el piloto eligió de LUAW, para <see cref="PilotDepartureEnds"/>; null si sigue con la del plan.</summary>

@@ -211,7 +211,9 @@ public sealed partial class MainWindowViewModel
         }
         if (!from)
             return;
-        if (p.Destination.Position is { } d)
+        // Igual que al cargar el plan (ADR-183): si termina en una STAR, sin la recta al aeropuerto.
+        var endsOnStar = p.Fixes.LastOrDefault(f => !f.IsPseudo && f.Ident != p.Destination.Icao) is { IsSidStar: true };
+        if (p.Destination.Position is { } d && !endsOnStar)
             route.Add(new PlanPoint(d, p.Destination.Icao));
         PlanRoute = route;
         Log(Tr.F("Directo a {0}: la ruta del radar sigue desde ahí.", fix));
@@ -331,7 +333,10 @@ public sealed partial class MainWindowViewModel
             engine.PilotArrival = null;
             return;
         }
-        engine.PilotArrival = new SimATC.Core.Flight.PilotArrival(l.RunwayIndex, GeoMath.DistanceM(u.Position, l.Threshold), u.GroundSpeedKt,
+        // Por su ruta, como los IA (ADR-186); nunca menos que la línea recta.
+        var straight = GeoMath.DistanceM(u.Position, l.Threshold);
+        var remaining = s.SequenceRouteNm(arrival) is { } routeNm ? Math.Max(straight, routeNm * UnitConversions.MetersPerNauticalMile) : straight;
+        engine.PilotArrival = new SimATC.Core.Flight.PilotArrival(l.RunwayIndex, remaining, u.GroundSpeedKt,
             u.AltitudeMslFt, SimATC.Core.Fleet.WakeCategory.Medium);
     }
 }

@@ -115,6 +115,96 @@ public class RealFleetTests
             .NeverFromHome("THY", "SCEL"));
     }
 
+    /// <summary>
+    /// ADR-176 (reportes de un usuario, Heathrow y Manchester): Qatar figuraba a Bruselas y Múnich desde Heathrow, Korean a París
+    /// y Ethiopian de Manchester a Marsella: números de código compartido en vuelos de otras. Los tramos dentro de una región que
+    /// no es la suya no se cargan; los de quinta libertad entre regiones y los de las aerolíneas de la región, sí.
+    /// </summary>
+    [Fact]
+    public void Codeshare_numbers_inside_a_foreign_region_are_dropped()
+    {
+        // TEST DATA: aerolíneas como las del reporte.
+        var text = "Callsign,AirportCodes\nQTR1,OTHH-EGLL\nQTR2,OTHH-OMDB\nQTR3,OTHH-OERK\nQTR4,EGLL-EBBR\nQTR5,EDDM-EGLL\n"
+                   + "QTR6,OTHH-OKKK\nQTR7,OTHH-OOMS\nQTR8,OTHH-VIDP\nQTR9,OTHH-OPKC\n"
+                   + "SIA1,WSSS-EGCC-KIAH\nSIA2,WSSS-WMKK\nSIA3,EGCC-LEMD\nSIA4,WSSS-WIII\nSIA5,WSSS-VTBS\nSIA6,WSSS-RJTT\n"
+                   + "RYR1,EGLL-LEMD\nRYR2,EIDW-LFPG\nFDX1,KMEM-LFPG\nFDX2,LFPG-EGLL\nFDX3,KMEM-KIND\nFDX4,KMEM-KLAX\n";
+        var zone = new HashSet<string> { "EGLL", "EGCC" };
+        var routes = WorldRoutes.ParseZone(new StringReader(text), zone, new SimATC.Core.Geo.GeoPoint(0, 0), 1);
+        string[] Destinations(string icao) => [.. routes.DeparturesFrom(icao).Select(l => $"{l.Callsign}-{l.Destination}")];
+        Assert.DoesNotContain("SIA3-LEMD", Destinations("EGCC"));
+        Assert.Contains("SIA1-KIAH", Destinations("EGCC"));
+        Assert.DoesNotContain("QTR4-EBBR", Destinations("EGLL"));
+        Assert.DoesNotContain(routes.ArrivalsTo("EGLL"), l => l.Callsign == "QTR5");
+        Assert.Contains(routes.ArrivalsTo("EGLL"), l => l.Callsign == "QTR1");
+        Assert.Contains("RYR1-LEMD", Destinations("EGLL")); // europea en Europa
+        // Las de carga se dejan (sus alimentadores dentro de Europa son reales).
+        var withCargo = WorldRoutes.ParseZone(new StringReader(text), zone, new SimATC.Core.Geo.GeoPoint(0, 0), 1, a => a == "FDX");
+        Assert.Contains(withCargo.ArrivalsTo("EGLL"), l => l.Callsign == "FDX2");
+        Assert.DoesNotContain(routes.ArrivalsTo("EGLL"), l => l.Callsign == "FDX2");
+    }
+
+    /// <summary>ADR-176: un A320 de Qatar a Doha (2830 NM) o un 737 de Delta a Boston, teniendo anchos instalados.</summary>
+    [Theory]
+    [InlineData(2830, true, false)]
+    [InlineData(2830, false, true)] // sin anchos, el pasillo único sigue
+    [InlineData(2300, true, true)]
+    public void Long_legs_go_in_a_widebody_when_the_airline_has_one(double nm, bool hasWide, bool ok)
+    {
+        var a = new RouteAirline("NNN", "NNN", true, false, [], ["XXXX"], []) { LegsNm = [nm] };
+        Assert.Equal(ok, ParkedFleetPlanner.Flies(a, Matcher().MatchOwn("NNN", "A320", "k", cargo: false)!.Model, otherTypes: true, hasWide));
+        Assert.True(Matcher().HasWidebody("NNN"));
+        Assert.False(Matcher().HasWidebody("SSS"));
+    }
+
+    /// <summary>ADR-176: con un vuelo diario salían 3 de Korean en Heathrow; el tope es uno por vuelo si alcanza para llenar.</summary>
+    [Fact]
+    public void Each_airline_parks_about_one_aircraft_per_flight()
+    {
+        List<(RouteAirline, double)> pax =
+        [
+            (new RouteAirline("BIG", "BIG", true, false, [], [], []) { Weight = 30 }, 30),
+            (new RouteAirline("ONE", "ONE", true, false, [], [], []) { Weight = 1 }, 1),
+            (new RouteAirline("TWO", "TWO", true, false, [], [], []) { Weight = 2 }, 2),
+        ];
+        var caps = ParkedFleetPlanner.FlightCaps(pax, target: 8, cap: 12);
+        Assert.Equal(1, caps["ONE"]);
+        Assert.Equal(2, caps["TWO"]);
+        Assert.Equal(12, caps["BIG"]); // nunca más que el tope general
+        // Si no alcanza para el total, sube parejo.
+        Assert.True(ParkedFleetPlanner.FlightCaps(pax, target: 40, cap: 40)["ONE"] > 1);
+    }
+
+    /// <summary>
+    /// ADR-180 (reporte de un usuario y prueba de Marco en EGCC): Sunclass, danesa y con ~1 % de los vuelos de Manchester (vuelos
+    /// para un operador de ahí), salía con varios A330. Una extranjera chica estaciona uno solo; una extranjera grande (Ryanair)
+    /// y las del país no cambian.
+    /// </summary>
+    [Fact]
+    public void A_small_foreign_airline_parks_a_single_aircraft()
+    {
+        // TEST DATA: aerolíneas como las de Manchester.
+        var text = "Callsign,AirportCodes\nVKG1,EKCH-ENGM\nVKG2,EKCH-ESMS\nVKG3,EKCH-LEPA\nVKG4,EGCC-GCLP\nRYR1,EIDW-EGCC\nRYR2,EGCC-LEMD\n"
+                   + "EZY1,EGCC-LEPA\nEZY2,EGGW-EGCC\n";
+        var routes = WorldRoutes.ParseZone(new StringReader(text), new HashSet<string> { "EGCC" }, new SimATC.Core.Geo.GeoPoint(0, 0), 1);
+        Assert.True(routes.IsForeign("VKG", "EGCC"));
+        Assert.False(routes.IsForeign("EZY", "EGCC"));
+        Assert.False(routes.IsForeign("VKG", "EKCH"));
+        Assert.Equal(WorldRoutes.CountryCode("EGLL"), WorldRoutes.CountryCode("EGCC"));
+        Assert.Equal(WorldRoutes.CountryCode("KJFK"), WorldRoutes.CountryCode("KMIA"));
+
+        List<(RouteAirline, double)> pax =
+        [
+            (new RouteAirline("EZY", "EZY", true, false, [], [], []) { Weight = 60 }, 60),
+            (new RouteAirline("RYR", "RYR", true, false, [], [], []) { Weight = 30, Foreign = true }, 30),
+            (new RouteAirline("VKG", "VKG", true, false, [], [], []) { Weight = 2, Foreign = true }, 2),
+            (new RouteAirline("LOC", "LOC", true, false, [], [], []) { Weight = 2 }, 2),
+        ];
+        var caps = ParkedFleetPlanner.FlightCaps(pax, target: 200, cap: 40);
+        Assert.Equal(1, caps["VKG"]); // aunque el tope suba para llenar
+        Assert.True(caps["LOC"] > 1);
+        Assert.True(caps["RYR"] > 1);
+    }
+
     [Fact]
     public void A_route_that_keeps_failing_is_tried_less_and_less()
     {

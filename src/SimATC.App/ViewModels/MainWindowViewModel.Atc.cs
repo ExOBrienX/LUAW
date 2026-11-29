@@ -486,6 +486,22 @@ public sealed partial class MainWindowViewModel
                 _shownVector = false;
                 UserRoute = null;
             }
+            // Viraje de 360° (ADR-185): el círculo desde donde estaba al pedirlo, unos minutos (lo que dura y un margen).
+            if (s.LastOrbit is { } orbit && UserState is { OnGround: false } me2 && s.AssignedVector is null)
+            {
+                if (orbit.AtS != _shownOrbitAtS)
+                {
+                    _shownOrbitAtS = orbit.AtS;
+                    _orbitShownUntil = DateTime.UtcNow + TimeSpan.FromSeconds(OrbitShownS);
+                    UserRoute = Core.Plan.RouteGeometry.Orbit(me2.Position, me2.HeadingTrueDeg, me2.GroundSpeedKt, orbit.Right);
+                    UserHoldShort = null;
+                }
+                else if (_orbitShownUntil is { } until && DateTime.UtcNow > until)
+                {
+                    _orbitShownUntil = null;
+                    UserRoute = null;
+                }
+            }
         }
         else
         {
@@ -520,6 +536,11 @@ public sealed partial class MainWindowViewModel
     private IReadOnlyList<GeoPoint>? _shownTaxiIn;
 
     private bool _shownVector;
+    private double _shownOrbitAtS = double.NaN;
+    private DateTime? _orbitShownUntil;
+
+    /// <summary>Cuánto se dibuja el círculo del 360° (s): un viraje de régimen 1 son 2 min, más margen. APROXIMADO.</summary>
+    private const double OrbitShownS = 180;
 
     private void ShowTaxiProgress(SimATC.Core.Taxi.PilotTaxiRoute route, PilotPhase phase)
     {

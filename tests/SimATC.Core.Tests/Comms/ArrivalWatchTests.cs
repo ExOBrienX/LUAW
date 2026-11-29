@@ -347,6 +347,37 @@ public class ArrivalWatchTests
         Assert.DoesNotContain(p.Heard, h => h.Contains("three sixty") || h.Contains("expedite"));
     }
 
+    /// <summary>
+    /// ADR-186 (EGKK): pegado al que aterriza antes, primero la secuencia (360°) y la autorización de aproximación después;
+    /// antes lo autorizaban y 20 s más tarde le daban el 360°.
+    /// </summary>
+    [Fact]
+    public void Too_close_to_the_leader_the_approach_clearance_waits_for_the_sequence()
+    {
+        var gap = 1.0;
+        var p = Make(tweak: WithTransition, leader: () => ("A321", gap));
+        CheckIn(p);
+        p.OnFinal(27, crossNm: 6);
+        p.AltitudeFt = 6000;
+        p.Ias = 220;
+        // Primero el 360°; mientras sigue pegado, sin autorización (antes se la daban con el 360° ya dado).
+        for (var i = 0; i < 4; i++)
+        {
+            p.Tick(3);
+            Answer(p);
+            p.Now += PilotSession.WatchIntervalS;
+        }
+        Assert.Contains(p.Heard, h => h.Contains("three sixty"));
+        Assert.DoesNotContain(p.Heard, h => h.Contains("cleared ILS"));
+        // Con la separación de vuelta: autorizado.
+        gap = 6;
+        Answer(p);
+        p.Now += PilotSession.WatchIntervalS;
+        p.Ias = 180;
+        p.Tick(3);
+        Assert.Contains(p.Heard, h => h.Contains("cleared ILS"));
+    }
+
     // PLAN-PULIDO bloque 4 (ADR-123): llegada sin transición que queda abeam del aeropuerto: vectores a la final.
     [Fact]
     public void Abeam_the_airport_without_a_transition_the_approach_gives_vectors_to_final()

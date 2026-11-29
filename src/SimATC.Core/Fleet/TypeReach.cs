@@ -35,5 +35,15 @@ public static class TypeReach
         return NarrowNm;
     }
 
+    /// <summary>
+    /// Más largo que esto, un pasillo único solo si la aerolínea no tiene fuselajes anchos (ADR-176: Qatar, Delta y Singapore
+    /// salían en A320 o 737 desde Heathrow). APROXIMADO.
+    /// </summary>
+    public const double NarrowLongNm = 2500;
+
+    /// <summary>El tramo más largo que vuela el modelo en una aerolínea que tiene (o no) fuselajes anchos.</summary>
+    public static double MaxNm(AircraftModel m, bool airlineHasWide) =>
+        airlineHasWide && !Wide(m) ? Math.Min(MaxNm(m), NarrowLongNm) : MaxNm(m);
+
     public static bool Wide(AircraftModel m) => m.Wake is WakeCategory.Heavy or WakeCategory.Super;
 }

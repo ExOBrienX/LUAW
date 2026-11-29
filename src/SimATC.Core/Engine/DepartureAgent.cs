@@ -265,6 +265,9 @@ public sealed class DepartureAgent
     /// </summary>
     public double VacatedAt { get; internal set; } = double.PositiveInfinity;
 
+    /// <summary>Ya se avisó en el log que liberó la pista (ADR-182).</summary>
+    public bool RunwayVacatedLogged { get; internal set; }
+
     /// <summary>Llegada que todavía no libró la pista (para la ocupación de la pista y la Torre).</summary>
     public bool OnRunwayInbound => Inbound && Phase == DeparturePhase.Taxi && _ground.Progress < VacatedAt - 10 && !TailClearOfRunway;
 

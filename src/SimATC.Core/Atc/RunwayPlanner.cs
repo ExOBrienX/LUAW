@@ -250,6 +250,18 @@ public static class RunwayPlanner
             dep[k] = GateCosts(graph, depSrc, r, gates);
             arr[k] = GateCosts(graph, arrSrc.Count > 0 ? arrSrc : depSrc, r, gates);
         }
+        // Una cabecera desde cuyas salidas no se llega a la mayoría de las puertas no recibe llegadas, si otra puede (ADR-179:
+        // en EGCC, aterrizando por la 23L las salidas W e Y no tienen camino a los puestos en los datos del simulador).
+        for (var k = 0; k < n; k++)
+        {
+            if ((masks[k] & 1) == 0 || gates.Count == 0 || arr[k].Count(c => c >= Unreachable) * 2 <= gates.Count)
+                continue;
+            var other = false;
+            for (var j = 0; j < n && !other; j++)
+                other = j != k && (masks[j] & 1) != 0 && arr[j].Count(c => c >= Unreachable) * 2 <= gates.Count;
+            if (other)
+                masks[k] &= 2;
+        }
         // Pares de pistas que se cruzan: no se usan a la vez. Paralelas a menos de 760 m (ADR-118): solo en modo dependiente,
         // una para llegadas y la otra para salidas (como SFO o Incheon); nunca las dos para lo mismo ni mixtas.
         var cross = new bool[n, n];
@@ -261,8 +273,10 @@ public static class RunwayPlanner
                 cross[i, j] = cross[j, i] = Intersect(airport, graph, cands[i].Runway, cands[j].Runway);
                 var near = !cross[i, j] && CloseParallels(airport, graph, cands[i].Runway, cands[j].Runway);
                 // Modo dependiente: a pedido (ADR-118) o con la FAA, si están al menos a 700 ft (213 m) entre ejes.
+                // Desde ADR-176 también fuera de EE. UU.: Manchester (390 m) usa una de llegadas y otra de salidas; con una sola
+                // mixta las salidas se acumulaban (reporte de un usuario). Gatwick (198 m) sigue con una sola.
                 var dependent = dependentParallels
-                                || faaParallels && ParallelLateralM(airport, graph, cands[i].Runway, cands[j].Runway) >= FaaMinDependentM;
+                                || ParallelLateralM(airport, graph, cands[i].Runway, cands[j].Runway) >= FaaMinDependentM;
                 // Sin el modo dependiente: como antes, no se usan a la vez.
                 if (near && !dependent)
                     cross[i, j] = cross[j, i] = true;
@@ -315,6 +329,9 @@ public static class RunwayPlanner
         // Primero solo repartos segregados (ninguna pista mixta); la operación mixta, solo si no hay ninguno posible. Con poca
         // demanda (ADR-137), la mixta también desde el principio y cuesta poco: una o dos pistas mixtas, como se opera de verdad.
         var lowDemand = arrivalsPerHour + departuresPerHour <= LowDemandMovementsPerHour;
+        // El plan del piloto deja mixta su pista solo si la demanda cabe en una (ADR-183: en EGCC, con 53 llegadas por hora, la
+        // salida 23R de SimBrief juntaba todo en la 23R y cerraba la 23L de salidas).
+        var planMixOk = arrivalsPerHour + departuresPerHour <= CapacityPerRunwayHour;
         var mixedPenalty = lowDemand ? LowDemandMixedPenaltyM : MixedPenaltyM;
         var inUsePenalty = lowDemand ? LowDemandRunwayInUsePenaltyM : RunwayInUsePenaltyM;
         for (var pass = 0; pass < 2 && best.Length == 0; pass++)
@@ -330,7 +347,7 @@ public static class RunwayPlanner
             }
             // Con mucha demanda, la mixta también se considera desde el principio, pero con su costo alto (ADR-138): gana solo si
             // la capacidad lo justifica, como en un pico de salidas (una pista de salidas y otra mixta).
-            if (pass == 0 && mixed && !lowDemand && !OnlyPlanMixed(roles, cands, planDeparture, planArrival)
+            if (pass == 0 && mixed && !lowDemand && !(planMixOk && OnlyPlanMixed(roles, cands, planDeparture, planArrival))
                 && (!PeakMixedAllowed || !DeparturePeakShape(roles, arrivalsPerHour, departuresPerHour))
                 || !Valid(roles, conflict) || !Allowed(roles, masks))
                 continue;
@@ -346,7 +363,7 @@ public static class RunwayPlanner
             }
             for (var k = 0; k < n && planOk; k++)
             {
-                if (roles[k] == 3 && !lowDemand && IsPlan(cands[k].End.Ident, planDeparture, planArrival))
+                if (roles[k] == 3 && !lowDemand && planMixOk && IsPlan(cands[k].End.Ident, planDeparture, planArrival))
                     cost -= MixedPenaltyM - PlanMixedPenaltyM;
                 if ((roles[k] & 2) != 0 && string.Equals(cands[k].End.Ident, planDeparture, StringComparison.OrdinalIgnoreCase))
                     cost -= PlanBonusM;
@@ -600,8 +617,13 @@ public static class RunwayPlanner
         {
             if (du > dist[u] || graph.IsParking(u))
                 continue; // a un puesto se llega, no se pasa por él (ADR-128)
-            foreach (var (v, _, _) in graph.Neighbors(u))
+            foreach (var (v, type, _) in graph.Neighbors(u))
             {
+                // Como el rodaje real (TaxiGraph.FindRoute): nunca a lo largo de una pista. Antes, desde las salidas W e Y de la
+                // 23L de EGCC (sin camino a los puestos) se "llegaba" volviendo por la pista, el reparto elegía la 23L para
+                // llegadas y todas se retiraban sin rodaje (ADR-179, prueba de Marco).
+                if (graph.IsAlongRunway(u, v, type))
+                    continue;
                 var w = LocalPoint.Distance(graph.Position(u), graph.Position(v));
                 if (graph.RunwayAt(v) is >= 0 and var rv && rv != ownRunway && graph.RunwayAt(u) != rv)
                     w += CrossRunwayPenaltyM;

@@ -521,11 +521,51 @@ public sealed class GroundCoordinator
     /// </summary>
     public const double OncomingMarginS = 60;
 
+    /// <summary>Margen (s) con que el que viene de frente tiene que haber dejado el tramo antes de que llegue el que empuja (ADR-177). APROXIMADO.</summary>
+    public const double PassAfterMarginS = 120;
+
     /// <summary>
     /// ¿<paramref name="o"/> llega al tramo <paramref name="reverseKey"/> (en sentido contrario) bastante después de que
     /// <paramref name="a"/> lo haya dejado atrás (a <paramref name="aClearS"/> m de su rodaje)? Entonces a puede salir antes.
     /// Prueba de Marco 2026-11-06: LAN1306 esperó 9 min en el puesto a DAP439, que rodaba lejos por E-K-L-Q-G-P.
     /// </summary>
+    /// <summary>
+    /// Al revés que <see cref="PassesBefore"/>: ¿<paramref name="o"/>, que rueda sin esperar, deja atrás el tramo
+    /// <paramref name="reverseKey"/> bastante antes de que <paramref name="a"/> llegue a él (a <paramref name="aEnterS"/> m de
+    /// su rodaje)? Entonces a puede salir: se cruzan en tiempo, no en el lugar. ADR-177 (EGCC): las llegadas que van de la 05R a
+    /// la terminal dejaban esperando en el puesto a cada salida por tramos cerca de la pista que ya habrían despejado; 95 % de
+    /// las esperas de pushback.
+    /// </summary>
+    private static bool PassesAfter(DepartureAgent a, double aEnterS, DepartureAgent o, long reverseKey)
+    {
+        // Solo si su paso es previsible: rodando y sin esperar a nadie (detenido en un cruce de pista, su hora no se sabe).
+        if (o.Phase != DeparturePhase.Taxi || o.Hold != HoldKind.None || o.SpeedKt < 3)
+            return false;
+        var oMarks = o.Marks;
+        var exitS = double.NaN;
+        for (var i = 0; i < oMarks.Count; i++)
+        {
+            if (Array.IndexOf(oMarks[i].Edges, reverseKey) >= 0)
+            {
+                exitS = oMarks[i].S;
+                break;
+            }
+        }
+        if (double.IsNaN(exitS))
+            return false;
+        // Un cruce de pista antes de ese tramo puede detenerlo un rato: entonces su hora tampoco se sabe (lemd-north).
+        foreach (var c in o.Crossings)
+        {
+            if (c.HoldS > o.TaxiProgress && c.HoldS < exitS)
+                return false;
+        }
+        // El que viene, a 70 % de su velocidad (prudente: tarda más); el que sale, a su velocidad máxima (llega antes).
+        var tOther = Math.Max(0, exitS - o.TaxiProgress) / Math.Max(1, 0.7 * o.TaxiSpeedMps);
+        var enterLeft = Math.Max(0, aEnterS - (a.Phase == DeparturePhase.Taxi ? a.TaxiProgress : 0));
+        var tMe = (a.Phase == DeparturePhase.Taxi ? 0 : a.PushbackRemainingS) + enterLeft / Math.Max(1, a.TaxiSpeedMps);
+        return tMe > tOther + PassAfterMarginS;
+    }
+
     private static bool PassesBefore(DepartureAgent a, double aClearS, DepartureAgent o, long reverseKey)
     {
         var oMarks = o.Marks;
@@ -1495,7 +1535,8 @@ public sealed class GroundCoordinator
                 foreach (var key in a.StartEdges)
                 {
                     if (other.Planned.Contains(TaxiMark.Reverse(key))
-                        && !(timed && PassesBefore(a, marks.Count > 0 ? marks[0].S : 0, o, TaxiMark.Reverse(key))))
+                        && !(timed && (PassesBefore(a, marks.Count > 0 ? marks[0].S : 0, o, TaxiMark.Reverse(key))
+                                       || PassesAfter(a, 0, o, TaxiMark.Reverse(key)))))
                     {
                         who = o.ObjectId;
                         return true;
@@ -1506,7 +1547,8 @@ public sealed class GroundCoordinator
             {
                 foreach (var key in marks[k].Edges)
                 {
-                    if (other.Planned.Contains(TaxiMark.Reverse(key)) && !(timed && PassesBefore(a, marks[k].S, o, TaxiMark.Reverse(key))))
+                    if (other.Planned.Contains(TaxiMark.Reverse(key)) && !(timed && (PassesBefore(a, marks[k].S, o, TaxiMark.Reverse(key))
+                                                                                       || PassesAfter(a, k > 0 ? marks[k - 1].S : 0, o, TaxiMark.Reverse(key)))))
                     {
                         who = o.ObjectId;
                         return true;

@@ -85,6 +85,7 @@ public static partial class ParkedFleetPlanner
         }
         var hub = pax.Count > 0 && pax[0].Weight / pax.Sum(x => x.Weight) >= HubShare ? pax[0].Airline.Icao : null;
         var cap = Math.Max(2, (int)Math.Ceiling(AirlineCapShare * Math.Max(1, airlineTarget)));
+        var flightCaps = FlightCaps(pax, airlineTarget, cap);
         var perAirline = new Dictionary<string, int>(StringComparer.Ordinal);
         var cargoModels = matcher.CargoModels();
         var widebody = WidebodyPool(pax, typesForAirline, matcher);
@@ -128,9 +129,9 @@ public static partial class ParkedFleetPlanner
                 // Puerta grande: primero una aerolínea de fuselaje ancho que no haya llenado su parte; si no, como siempre.
                 var pick = category == StandCategory.GateHeavy && !freighter
                     && WidebodyOpen(widebody, onHeavy) is { Count: > 0 } open
-                    && PickForStand(p, category, rng, open, cargo, cargoModels, typesForAirline, matcher, hub, cap, perAirline, placed, user, false, Order, titles, wideOnly: true) is { } big
+                    && PickForStand(p, category, rng, open, cargo, cargoModels, typesForAirline, matcher, hub, cap, perAirline, placed, user, false, Order, titles, wideOnly: true, caps: flightCaps) is { } big
                         ? big
-                        : PickForStand(p, category, rng, pax, cargo, cargoModels, typesForAirline, matcher, hub, cap, perAirline, placed, user, freighter, Order, titles);
+                        : PickForStand(p, category, rng, pax, cargo, cargoModels, typesForAirline, matcher, hub, cap, perAirline, placed, user, freighter, Order, titles, caps: flightCaps);
                 if (pick is null)
                     continue;
                 if (category == StandCategory.GateHeavy && HalfSpan(matcher, pick.Match.Model) >= WidebodyHalfSpanM)
@@ -268,11 +269,48 @@ public static partial class ParkedFleetPlanner
     /// <summary>
     /// ¿Vuela ese modelo alguna de sus rutas? Y un fuselaje ancho no va a los tramos cortos si la aerolínea tiene otros aviones.
     /// </summary>
-    internal static bool Flies(RouteAirline a, AircraftModel m, bool otherTypes)
+    /// <summary>
+    /// Tope de estacionados de cada aerolínea de pasajeros según sus vuelos de ahí: uno por vuelo (ADR-176: con un vuelo diario
+    /// salían 3 de Korean y 3 de Astana en Heathrow). Si con eso no se llega al total, el tope sube parejo para todas, y nunca
+    /// pasa del general.
+    /// </summary>
+    internal static Dictionary<string, int> FlightCaps(List<(RouteAirline Airline, double Weight)> pax, int target, int cap)
+    {
+        var caps = new Dictionary<string, int>(StringComparer.Ordinal);
+        var total = 0.0;
+        foreach (var (a, _) in pax)
+            total += a.Weight;
+        for (var perFlight = 1.0; ; perFlight *= 1.5)
+        {
+            caps.Clear();
+            var sum = 0;
+            foreach (var (a, _) in pax)
+            {
+                // Extranjera y chica ahí (ADR-180: Sunclass en Manchester, vuelos para un operador de ahí): uno solo.
+                var n = a.Foreign && total > 0 && a.Weight / total < MinorForeignShare ? 1
+                    : Math.Min(cap, Math.Max(1, (int)Math.Ceiling(a.Weight * perFlight - 1e-9)));
+                caps[a.Icao] = n;
+                sum += n;
+            }
+            if (sum >= target * FlightCapsSlack || perFlight > MaxPerFlight)
+                return caps;
+        }
+    }
+
+    /// <summary>Menos que esta parte de los vuelos del aeropuerto, una aerolínea extranjera estaciona un solo avión (ADR-180). APROXIMADO.</summary>
+    public const double MinorForeignShare = 0.03;
+
+    /// <summary>Holgura sobre el total para que el tope por vuelo no deje puestos sin llenar. APROXIMADO.</summary>
+    public const double FlightCapsSlack = 1.5;
+
+    /// <summary>Hasta cuántos estacionados por vuelo, en aeropuertos con pocas aerolíneas. APROXIMADO.</summary>
+    public const double MaxPerFlight = 8;
+
+    internal static bool Flies(RouteAirline a, AircraftModel m, bool otherTypes, bool hasWide = false)
     {
         if (a.LegsNm.Count == 0)
             return true;
-        var max = TypeReach.MaxNm(m);
+        var max = TypeReach.MaxNm(m, hasWide);
         var min = TypeReach.Wide(m) && otherTypes ? TypeReach.WideShortNm : 0;
         foreach (var nm in a.LegsNm)
         {
@@ -340,7 +378,7 @@ public static partial class ParkedFleetPlanner
         IReadOnlyList<AircraftModel> cargoModels, Func<string, IReadOnlyList<string>> typesForAirline, ModelMatcher matcher,
         string? hub, int cap, Dictionary<string, int> perAirline, List<ParkedAircraft> placed, GeoPoint? user, bool freighter,
         Func<RouteAirline?, IReadOnlyList<string>, IEnumerable<string>> order, HashSet<string> titles,
-        bool wideOnly = false)
+        bool wideOnly = false, IReadOnlyDictionary<string, int>? caps = null)
     {
         for (var attempt = 0; attempt < 12; attempt++)
         {
@@ -366,7 +404,7 @@ public static partial class ParkedFleetPlanner
                 airline = chosen.Icao;
                 types = chosen.Types.Count > 0 ? chosen.Types : typesForAirline(chosen.Icao);
             }
-            if (types.Count == 0 || airline != hub && perAirline.GetValueOrDefault(airline) >= cap)
+            if (types.Count == 0 || airline != hub && perAirline.GetValueOrDefault(airline) >= (caps is not null && caps.TryGetValue(airline, out var own) ? own : cap))
                 continue;
             if (p.Airlines.Count > 0 && !p.Airlines.Contains(airline, StringComparer.OrdinalIgnoreCase))
                 continue;
@@ -374,10 +412,11 @@ public static partial class ParkedFleetPlanner
             var tail = $"{airline}{rng.Next(100, 10000)}";
             var options = new List<ModelMatch>();
             var others = types.Count > 1;
+            var hasWide = chosen is not null && !freighter && matcher.HasWidebody(airline);
             foreach (var type in order(chosen, types))
             {
                 if ((chosen is null ? matcher.Match(airline, type, tail) : ModelFor(matcher, chosen, type, tail, freighter, titles)) is not { } match
-                    || chosen is not null && !Flies(chosen, match.Model, others))
+                    || chosen is not null && !Flies(chosen, match.Model, others, hasWide))
                     continue;
                 var half = HalfSpan(matcher, match.Model);
                 if (wideOnly && half < WidebodyHalfSpanM)

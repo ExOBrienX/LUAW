@@ -104,8 +104,15 @@ public sealed partial class MainWindowViewModel
 
     public bool HasProcedures => SidChoices.Count > 0 || StarChoices.Count > 0 || ApproachChoices.Count > 0;
 
+    // El piloto eligió otra SID en el panel después de la autorización (ADR-185): el radar dibuja esa, no la autorizada.
+    private object? _pilotSidFor; // la autorización para la que la cambió
+    private bool SidChangedByPilot => _pilotSidFor is not null && ReferenceEquals(_pilotSidFor, _session?.Clearance);
+    private bool _syncingSid;
+
     partial void OnSelectedSidChanged(Choice<ProcedureAdvice?>? value)
     {
+        if (!_syncingSid && _session?.Clearance is { } c)
+            _pilotSidFor = value?.Value?.Procedure?.Name is { } n && !string.Equals(n, c.Sid, StringComparison.OrdinalIgnoreCase) ? c : null;
         (SidWhy, SidOthers) = Explain(value?.Value, SidChoices);
         SidTransitions = value?.Value?.Procedure is { } sid ? [.. sid.EnrouteTransitions.Select(t => t.Name).Where(n => n.Length > 0).Distinct()] : [];
         SelectedSidTransition = PickTransition(SidTransitions, Plan?.SidTransition);
@@ -190,6 +197,7 @@ public sealed partial class MainWindowViewModel
             RefreshRunwayPick();
             ProcedureStatus = Tr.F("Del simulador: {0} SID en {1}, {2} STAR y ", origin.Departures.Count, origin.Icao, dest.Arrivals.Count) +
                               Tr.F("{0} aproximaciones en {1}.", dest.Approaches.Count, dest.Icao);
+            AskDepartureRunwayOnce();
         }
         catch (Exception ex)
         {
@@ -276,12 +284,15 @@ public sealed partial class MainWindowViewModel
         var lines = new List<ProcedureLine>();
         ProcedureShape? starShape = null;
         // La SID que se vuela (ADR-113): autorizado, la que dio el ATC con su pista; si eligió la de LUAW, esa; si no, la del plan.
-        var cleared = _session is { Clearance: { } c, Phase: < PilotPhase.EnRoute } ? c : null;
+        // ADR-185: también ya en el aire (antes, en ruta volvía a la pista del plan y la SID de la 23L dibujada desde la 23R
+        // desaparecía); si el piloto cambió la SID en el panel después de la autorización, la que eligió.
+        var cleared = _session is { Clearance: { } c, Phase: < PilotPhase.Arrival } ? c : null;
         var rec = cleared is null ? RecommendedDeparture() : null;
         Core.Airports.Procedure? flown;
         string? flownRunway;
         if (cleared is not null)
-            (flown, flownRunway) = (origin.Departures.FirstOrDefault(d => d.Name == cleared.Sid), cleared.Runway);
+            (flown, flownRunway) = (SidChangedByPilot && SelectedSid?.Value?.Procedure is { } mine ? mine
+                : origin.Departures.FirstOrDefault(d => d.Name == cleared.Sid), cleared.Runway);
         else if (_useAtcDeparture && rec is { } chosen)
             (flown, flownRunway) = (origin.Departures.FirstOrDefault(d => d.Name == chosen.Sid), chosen.Runway);
         else
@@ -369,11 +380,21 @@ public sealed partial class MainWindowViewModel
     /// </summary>
     private void SyncPlanSelections()
     {
-        var sid = _session is { Clearance: { } c, Phase: < PilotPhase.EnRoute } ? c.Sid
+        var sid = _session is { Clearance: { } c, Phase: < PilotPhase.Arrival } ? c.Sid
             : _useAtcDeparture ? RecommendedDeparture()?.Sid : null;
-        if (sid is not null && SelectedSid?.Value?.Procedure?.Name != sid
+        if (sid is not null && !SidChangedByPilot && SelectedSid?.Value?.Procedure?.Name != sid
             && SidChoices.FirstOrDefault(x => x.Value?.Procedure?.Name == sid) is { } sidChoice)
-            SelectedSid = sidChoice;
+        {
+            _syncingSid = true;
+            try
+            {
+                SelectedSid = sidChoice;
+            }
+            finally
+            {
+                _syncingSid = false;
+            }
+        }
         if (_session is not { Phase: >= PilotPhase.EnRoute and < PilotPhase.Landed } || _arrival is not { } a)
             return;
         if (a.StarName is { } star && SelectedStar?.Value?.Procedure?.Name != star

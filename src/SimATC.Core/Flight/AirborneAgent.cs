@@ -457,6 +457,18 @@ public sealed class AirborneAgent
 
     public double RemainingNm => RemainingM / UnitConversions.MetersPerNauticalMile;
 
+    /// <summary>
+    /// Para ordenar la secuencia de llegadas (ADR-185): en espera, la que le quedaba al entrar (no la de donde va del circuito,
+    /// que cambia varias NM por vuelta) y <see cref="HoldSequenceBehindM"/> más atrás. Antes dos en espera en fijos distintos a
+    /// la misma distancia se turnaban el primer lugar cada segundo (EGKK: "en espera 0,0 NM detrás" de ida y vuelta).
+    /// </summary>
+    public double SequenceM => Phase == FlightPhase.Holding ? _holdEntryRemainingM + HoldSequenceBehindM : RemainingM;
+
+    private double _holdEntryRemainingM;
+
+    /// <summary>Un avión en espera va detrás de los que ya salieron de ella a menos de esto (m, 3 NM). APROXIMADO.</summary>
+    public const double HoldSequenceBehindM = 3 * UnitConversions.MetersPerNauticalMile;
+
     /// <summary>Segundos estimados hasta el umbral (o el final de la ruta).</summary>
     public double SecondsToEnd => RemainingM / Math.Max(1, _tasKt * KtToMs);
 
@@ -522,6 +534,7 @@ public sealed class AirborneAgent
     {
         if (Phase is FlightPhase.Final or FlightPhase.Flare or FlightPhase.Rollout or FlightPhase.Landed or FlightPhase.Holding)
             return;
+        _holdEntryRemainingM = RemainingM;
         _holdTurnSign = 1; // a la derecha: espera estándar
         HoldFixName = "";
         _holdFix = GeoMath.Destination(_pos, _heading, 5 * UnitConversions.MetersPerNauticalMile);

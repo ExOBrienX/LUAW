@@ -242,6 +242,20 @@ public sealed partial class PilotSession
     /// NM que le quedan por la ruta hasta el umbral: los fijos del plan por delante (STAR incluida), los de la aproximación
     /// (transición y final) que todavía no pasó, y el umbral. Sin eso, se subestimaba la distancia y el ATC lo creía alto.
     /// </summary>
+    /// <summary>
+    /// Para la secuencia de llegadas (ADR-186): NM por la ruta hasta el umbral, como los IA, o null con vectores o sin ruta
+    /// conocida (entonces vale la línea recta). Antes el piloto entraba en línea recta y los IA por su ruta: en EGKK, junto a
+    /// HOLLY, el piloto parecía "adelante" de IA que iban a la par (esperas "detrás del piloto") y a la vez recibía un 360° por
+    /// un IA a 0,1 NM.
+    /// </summary>
+    public double? SequenceRouteNm(ArrivalInfo arrival)
+    {
+        if (_vector != VectorStage.None)
+            return null;
+        var nm = RouteToThresholdNm(arrival, out var known);
+        return known ? nm : null;
+    }
+
     private double RouteToThresholdNm(ArrivalInfo arrival, out bool known)
     {
         known = false;
@@ -502,8 +516,12 @@ public sealed partial class PilotSession
             "pilot.readback_reduce_speed", new() { ["speed"] = speed }, nowS);
     }
 
+    /// <summary>El último viraje de 360° que dio el ATC (ADR-185, para dibujarlo en el radar): hacia qué lado y cuándo (s), o null.</summary>
+    public (bool Right, double AtS)? LastOrbit { get; private set; }
+
     private AtcTransmission Orbit(AtcStation station, bool right, double nowS, bool sequencing = false)
     {
+        LastOrbit = (right, nowS);
         var dir = ctx.Language == AtcLanguage.Spanish ? right ? "derecha" : "izquierda" : right ? "right" : "left";
         if (!sequencing)
             log?.Invoke(Tr.F("{0}: demasiado alto para la aproximación: viraje de 360° por la {1}.", Callsign, (right ? "derecha" : "izquierda")));
@@ -596,6 +614,10 @@ public sealed partial class PilotSession
         // Con vectores, la autorización va con el rumbo de interceptación (o si ya se estableció por su cuenta).
         if (_vector != VectorStage.None)
             return fp is { Established: true, AlongNm: <= 20 };
+        // Pegado al que aterriza antes (va a recibir un 360° por secuencia): primero la secuencia y después la autorización
+        // (ADR-186: en EGKK lo autorizaban y 20 s después le daban el 360°).
+        if (!_missedApproach && fp is not { Established: true } && ctx.LeaderAhead?.Invoke() is { GapNm: > 0 and < SequenceOrbitNm })
+            return false;
         // A la altitud del IAF (la que le dieron) va como dice la carta: no está "alto" (ADR-122).
         if (altFt > Math.Max(arrival.ApproachAltitudeFt + 1000, arrival.InitialAltitudeFt + 500) && !_missedApproach)
         {

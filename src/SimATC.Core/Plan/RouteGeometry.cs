@@ -65,6 +65,23 @@ public static class RouteGeometry
         return result;
     }
 
+    /// <summary>
+    /// El viraje de 360° que pidió el ATC (ADR-185), para el radar: un círculo que empieza en <paramref name="start"/> con ese
+    /// rumbo, hacia ese lado, con el radio de un viraje de régimen 1 (3°/s) sin pasar de 25° de inclinación. APROXIMADO.
+    /// </summary>
+    public static List<GeoPoint> Orbit(GeoPoint start, double headingDeg, double groundSpeedKt, bool right)
+    {
+        var v = Math.Max(groundSpeedKt, 120) * 0.514444;
+        var r = Math.Max(v / (3 * GeoMath.DegToRad), v * v / (9.81 * Math.Tan(25 * GeoMath.DegToRad)));
+        var proj = new LocalProjection(start);
+        var center = Offset(new LocalPoint(0, 0), headingDeg + (right ? 90 : -90), r);
+        var radial = headingDeg + (right ? -90 : 90); // del centro al punto de partida
+        var result = new List<GeoPoint>(73);
+        for (var k = 0; k <= 72; k++)
+            result.Add(proj.ToGeo(Offset(center, radial + (right ? 5 : -5) * k, r)));
+        return result;
+    }
+
     private static double Length(LocalPoint p) => Math.Sqrt(p.EastM * p.EastM + p.NorthM * p.NorthM);
 
     private static double Bearing(LocalPoint a, LocalPoint b) =>

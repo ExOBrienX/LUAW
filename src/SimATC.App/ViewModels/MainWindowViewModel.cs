@@ -96,6 +96,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     public partial uint? SelectedId { get; set; }
 
+    /// <summary>El avión de la tarjeta es un IA (el del piloto no está en la tabla de tráfico).</summary>
+    public bool SelectedIsTraffic => SelectedId is { } id && id != Radar.RadarView.UserId;
+
     [ObservableProperty]
     public partial bool FollowSelected { get; set; }
 
@@ -164,6 +167,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnSelectedIdChanged(uint? value)
     {
         OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(SelectedIsTraffic));
         if (value is null)
             FollowSelected = false;
         InspectorOpen = value is not null; // clic en un avión: se abre su ficha
@@ -284,7 +288,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
             if (only is { } o && p.ObjectId != o || p.Aircraft.Decor)
                 continue; // la decoración nunca sale (ADR-109)
             var model = p.Aircraft.Match.Model;
-            var perf = AircraftPerformance.For(model);
+            // Despegue según lo cargado para su tramo (ADR-182).
+            var leg = _director?.ScheduleFor(p.ObjectId) is { } next ? _director.ScopeOf(airport.Icao, next.Destination)?.Nm ?? 0 : 0;
+            var perf = AircraftPerformance.ForLeg(AircraftPerformance.For(model), leg);
             var flightId = callsign ?? p.Aircraft.TailNumber;
             if (DepartureAgent.Plan(p.ObjectId, flightId, airport, _graph, p.Aircraft.ParkingIndex,
                     end.Runway, end.Primary, perf, DepartureTimings.Default, model.EngineCount, occupied) is null)

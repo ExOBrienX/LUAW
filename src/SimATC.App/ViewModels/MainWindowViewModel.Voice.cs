@@ -33,7 +33,12 @@ public sealed partial class MainWindowViewModel
 
     private void InitVoice()
     {
-        _voice = new RadioVoice(Log) { IsTelephonyWord = w => _airlines.IsTelephonyWord(w) };
+        _voice = new RadioVoice(Log)
+        {
+            IsTelephonyWord = w => _airlines.IsTelephonyWord(w),
+            // Sin datos de las radios (o ninguna escuchando: avión que no las informa), se oye todo como antes.
+            Hears = khz => _radios is not { } r || !r.Listening.Any() || r.Hearing(khz) is not null,
+        };
         _voice.Load(VoiceRoot);
         ApplyVoiceSettings();
         RefreshVoiceChoices();

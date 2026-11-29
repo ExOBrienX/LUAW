@@ -122,8 +122,12 @@
                             <TextBlock Text="{app:T 'Menos ▴'}" IsVisible="{Binding InspectorMore, FallbackValue=False}" FontSize="11.5" />
                         </Panel>
                     </ToggleButton>
-                    <ToggleButton Content="{app:T 'Seguir'}" IsChecked="{Binding FollowSelected}" HorizontalAlignment="Left" Padding="10,3"
-                                  ToolTip.Tip="{app:T 'El radar lo sigue (arrastrar el radar deja de seguir)'}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <ToggleButton Content="{app:T 'Seguir'}" IsChecked="{Binding FollowSelected}" Padding="10,3"
+                                      ToolTip.Tip="{app:T 'El radar lo sigue (arrastrar el radar deja de seguir)'}" />
+                        <Button Classes="small" Content="{app:T 'En tráfico'}" Command="{Binding ShowInTrafficCommand}" Padding="8,3" IsVisible="{Binding SelectedIsTraffic}"
+                                ToolTip.Tip="{app:T 'Abrirlo en Tráfico para quitarlo o lanzarlo'}" />
+                    </StackPanel>
                 </DockPanel>
                 <!-- Detalle por grupos (Ahora, Llegada, Ruta, Avión), con scroll para que la ficha no tape el radar -->
                 <ScrollViewer MaxHeight="460" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding InspectorMore, FallbackValue=False}">

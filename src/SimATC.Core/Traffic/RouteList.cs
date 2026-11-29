@@ -23,6 +23,9 @@ public sealed record RouteAirline(
     /// <summary>Largo (NM) de sus tramos desde el aeropuerto; vacío si no se conoce (ADR-166: el tipo tiene que alcanzar).</summary>
     public IReadOnlyList<double> LegsNm { get; init; } = [];
 
+    /// <summary>¿De otro país que el aeropuerto? (ADR-180: si además es chica ahí, estaciona uno solo.)</summary>
+    public bool Foreign { get; init; }
+
     /// <summary>Peso en el reparto; 0 = por sus destinos.</summary>
     public double Weight { get; init; }
 }
@@ -49,3 +52,11 @@ public sealed record RouteList(
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(RouteList))]
 internal sealed partial class RouteJsonContext : JsonSerializerContext;
+
+/// <summary>Alcance de un vuelo para la ficha (ADR-180), por los prefijos OACI: aproximado.</summary>
+public enum FlightScope
+{
+    Domestic,
+    International,
+    Intercontinental,
+}
