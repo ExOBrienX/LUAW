@@ -123,7 +123,7 @@ public sealed class ParkedTraffic
                     lock (_lock)
                         _items = [.. created];
                     var a = item.Aircraft;
-                    log(Tr.F("{0}: {1} {2} en {3}{4}{5} → {6} [{7}]", a.TailNumber, a.Airline, a.Type, a.Parking.DisplayName, (item.IsParkedAtc ? Tr.T(" (Parked ATC, pasarela)") : ""), (a.Decor ? Tr.T(" (decoración)") : ""), a.Match.Model.Title, a.Match.Kind));
+                    log(Tr.F("{0}: {1} {2} en {3} ({8}){4}{5} → {6} [{7}]", a.TailNumber, a.Airline, a.Type, a.Parking.DisplayName, (item.IsParkedAtc ? Tr.T(" (Parked ATC, pasarela)") : ""), (a.Decor ? Tr.T(" (decoración)") : ""), a.Match.Model.Title, a.Match.Kind, Airports.StandReport.Of(a.Parking)));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

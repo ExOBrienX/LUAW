@@ -1,0 +1,48 @@
+0.9.6-beta.1
+
+This version fixes the issues reported through the feedback form and the comments. Thank you for every report.
+
+MORE REALISTIC TRAFFIC
+- Codeshare flights no longer count as flights of the airline that only sells the ticket, so you see fewer airlines that do not really fly to that airport.
+- One parked aircraft per real flight: an airline with a single flight no longer fills several stands.
+- Small foreign airlines with only a few flights park a single aircraft.
+- Long-haul flights now use wide-bodies when the airline has them installed.
+- New "Why this aircraft" section in the radar card and in the traffic details: airline, route and how often it flies there.
+- New "Missing models" report at the end of loading and in Diagnostics: airlines that fly to the airport but have no installed model (a generic livery is used instead).
+- "Remove" now also works on decorative aircraft, and the radar card has an "In traffic" button that opens the aircraft in the traffic list.
+
+RUNWAYS, DEPARTURES AND ARRIVALS
+- Close parallel runways now work as in reality when traffic needs it: one for arrivals and one for departures (for example Manchester: arrivals 23R, departures 23L).
+- Arrivals only use runway ends whose exits lead to the stands, so they no longer land where they cannot taxi back.
+- New window when you load your plan: if the departure runway in your SimBrief plan is not the one in use, choose the LUAW runway or keep yours. If you keep yours and it is usable with the wind, ATC gives it only to you and the arrivals leave you a gap to take off.
+- Loading your plan no longer changes the airport runway setup when traffic is busy.
+- Pushback now starts when the aircraft coming the other way will already have passed, so there are fewer long waits at the stand.
+- When the runway in use changes, airborne arrivals also pick a runway exit that leads to their stand.
+- Busy single-runway airports (for example Gatwick on High traffic): a runway used for both arrivals and departures now gets only the arrivals it can handle (about 20 per hour), so there are far fewer holds and more departures.
+- Aircraft in a hold no longer swap places in the arrival sequence.
+- You now join the arrival sequence by your distance along your route, not in a straight line. AI arrivals no longer hold "behind you" while flying alongside you, and if you need a 360 for sequencing, it comes before the approach clearance, not after it.
+- AI arrivals skip the out-and-back part of some arrivals (for example the KIDL1G to WILLO at Gatwick), like a direct from the controller. Your chart is still drawn as published.
+
+TAKEOFF
+- AI takeoff run and rotation depend on the load: long-haul wide-bodies use more runway than short hops.
+
+RADAR
+- Runway markings (thresholds, centerline and runway numbers) when you zoom in.
+- Aircraft are always drawn as a silhouette with a minimum size, never as an arrow.
+- SID, STAR and approach are drawn with turns like the FMS, including the teardrop where the route reverses.
+- When ATC gives you a 360, the circle is drawn on the radar.
+- Your SID now stays on the radar after takeoff, and if you choose another SID in the flight plan panel after your clearance, the radar draws yours.
+- The log now says when each arrival has vacated the runway.
+
+RADIO
+- When you change frequency, whatever was playing on the old one stops, so voices no longer overlap.
+
+KNOWN ISSUES IN THIS VERSION
+The arrival sequence and runway changes are new, so please tell us if you see any of these:
+- The new arrival sequence may give you an unexpected speed reduction or 360. Please send your logs if it happens.
+- A 360 from ATC must be flown by you (heading mode). In NAV mode the autopilot keeps following the FMS route, and ATC does not notice yet if you do not turn.
+- Parked aircraft at your destination that are created while you are still far away may have no jet bridge.
+- ATC does not give you runway crossing clearances yet (the AI aircraft do get them).
+- Still pending from earlier versions: joystick buttons for push-to-talk (keyboard only for now).
+
+Logs are in %LOCALAPPDATA%\LUAW\logs.

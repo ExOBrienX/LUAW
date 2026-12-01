@@ -39,6 +39,48 @@ public static class UpdateCheck
         return null;
     }
 
+    /// <summary>Las notas del Release ("body", el changelog en inglés), o null (ADR-192).</summary>
+    public static string? LatestNotes(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("body", out var body)
+                && body.ValueKind == JsonValueKind.String && body.GetString() is { Length: > 0 } b)
+                return b;
+        }
+        catch (JsonException)
+        {
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Las notas en líneas para mostrarlas (ADR-192): títulos de sección (en mayúsculas, o "## …"), puntos ("- …") y texto. Sin la
+    /// primera línea si es solo la versión ("0.9.6-beta.1"), sin líneas vacías ni cercos de código.
+    /// </summary>
+    public static List<ReleaseNoteLine> NoteLines(string notes)
+    {
+        var result = new List<ReleaseNoteLine>();
+        foreach (var raw in notes.Replace("\r", "").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("```", StringComparison.Ordinal))
+                continue;
+            if (result.Count == 0 && Parse(line) is not null)
+                continue; // la versión sola
+            if (line.StartsWith('#'))
+                result.Add(new ReleaseNoteLine(ReleaseNoteKind.Header, line.TrimStart('#', ' ')));
+            else if (line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal))
+                result.Add(new ReleaseNoteLine(ReleaseNoteKind.Bullet, line[2..].Trim()));
+            else if (line.Any(char.IsLetter) && !line.Any(char.IsLower))
+                result.Add(new ReleaseNoteLine(ReleaseNoteKind.Header, line));
+            else
+                result.Add(new ReleaseNoteLine(ReleaseNoteKind.Text, line));
+        }
+        return result;
+    }
+
     /// <summary>
     /// ¿<paramref name="latest"/> es más nueva que <paramref name="current"/>? Versiones semánticas ("0.9.3-beta.1"):
     /// primero los números; con los mismos números, la final gana a la preliminar y las preliminares se comparan por partes
@@ -85,7 +127,7 @@ public static class UpdateCheck
 }
 
 /// <summary>Lo que se recuerda del aviso de versión nueva (<c>%LOCALAPPDATA%\LUAW\update-check.json</c>).</summary>
-public sealed record UpdateState(DateTime? LastCheckUtc = null, string? Latest = null, string? Dismissed = null)
+public sealed record UpdateState(DateTime? LastCheckUtc = null, string? Latest = null, string? Dismissed = null, string? Notes = null)
 {
     public static string DefaultPath => Path.Combine(AppPaths.Root, "update-check.json");
 
@@ -113,4 +155,14 @@ public sealed record UpdateState(DateTime? LastCheckUtc = null, string? Latest =
             // Sin guardar: se vuelve a consultar la próxima vez.
         }
     }
+}
+
+public enum ReleaseNoteKind { Header, Bullet, Text }
+
+/// <summary>Una línea de las notas de la versión nueva (ADR-192).</summary>
+public sealed record ReleaseNoteLine(ReleaseNoteKind Kind, string Text)
+{
+    public bool IsHeader => Kind == ReleaseNoteKind.Header;
+    public bool IsBullet => Kind == ReleaseNoteKind.Bullet;
+    public bool IsText => Kind == ReleaseNoteKind.Text;
 }

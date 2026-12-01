@@ -48,7 +48,9 @@ FIRST FLIGHT
 4. Press "Start traffic" when you are ready.
 5. Talk to ATC from the Communications panel or the radar card "What to say now":
    - Text: TAB, arrow keys and Enter.
-   - Voice: push-to-talk with local speech recognition (download it in Settings).
+   - Voice: local speech recognition (download it in Settings). To talk, hold a key or
+     any controller button (joystick, HOTAS or gamepad): Settings -> Microphone ->
+     "Key or button to talk" -> Choose...
    - Copilot: reads back and tunes for you.
 6. The "ATC manual" page explains every phase with the phrases to use.
 
@@ -76,10 +78,11 @@ Delete the LUAW folder you unzipped, and optionally %LOCALAPPDATA%\LUAW.
 
 FEEDBACK
 --------
-Bugs, ideas and comments (anonymous form, no sign-in): https://forms.gle/voKhCbMmKeNZTsLP9
-Also from the app: Settings -> About LUAW -> Send feedback.
-For a bug, press Diagnostics -> Export logs (zip): it saves a zip with your logs on the
-Desktop. Upload it to Google Drive, Dropbox or similar and paste the link in the form.
+Bugs, ideas and comments: https://tally.so/r/9NQeXE (no account needed; it asks for an
+email only to reply to you).
+Easiest from the app: Settings -> About LUAW -> Report a problem. It saves a zip with your
+logs on the Desktop (without your Windows user name), opens its folder and opens the form
+with your version and airport filled in: drag the zip onto the form.
 Updates are published on flightsim.to (search "LUAW"). When a new version is out, LUAW tells
 you when it starts (it checks the latest version on GitHub at most once a day; nothing is
 downloaded or sent besides that request).

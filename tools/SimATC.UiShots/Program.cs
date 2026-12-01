@@ -137,7 +137,8 @@ Pump(700);
 Shot("10-aviso-modal");
 vm.NoticeSecondaryCommand.Execute(null);
 // El aviso de versión nueva (ADR-161), con una versión de ejemplo.
-vm.OfferUpdate("0.9.3-beta.1");
+// TEST DATA: notas como las de un Release (ADR-192).
+vm.OfferUpdate("0.9.3-beta.1", notes: File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "release-notes-sample.txt")));
 Pump(700);
 Shot("19-version-nueva");
 vm.NoticeSecondaryCommand.Execute(null);

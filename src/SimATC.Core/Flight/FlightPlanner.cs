@@ -13,6 +13,12 @@ namespace SimATC.Core.Flight;
 /// </summary>
 public static class FlightPlanner
 {
+    /// <summary>Aceleración lateral en una salida de pista (APROXIMADO: salida rápida de 550 m a 50 kt ≈ 1,2 m/s²).</summary>
+    public const double ExitLateralAccelMs2 = 1.5;
+
+    /// <summary>Radio mínimo del viraje de salida de pista.</summary>
+    public const double MinExitRadiusM = 40;
+
     private const double Nm = UnitConversions.MetersPerNauticalMile;
 
     /// <summary>Recorrido mínimo en la pista antes de la salida, por categoría (m). APROXIMADO.</summary>
@@ -229,7 +235,7 @@ public static class FlightPlanner
                     var fromThreshold = primary ? e.AlongM + r.LengthM / 2 : r.LengthM / 2 - e.AlongM;
                     if (fromThreshold > r.LengthM || fromThreshold < 300)
                         continue;
-                    if (DescribeExit(graph, e, k, end.HeadingTrueDeg, fromThreshold) is { } x)
+                    if (DescribeExit(graph, e, k, end.HeadingTrueDeg, fromThreshold, end.Position) is { } x)
                         exitList.Add(x);
                 }
                 exitList.Sort((a, b) => a.TurnStartM.CompareTo(b.TurnStartM));
@@ -283,7 +289,8 @@ public static class FlightPlanner
     /// hasta 75°: 20 kt; a 90°: 15 kt). Las que vuelven hacia atrás (más de 100°) no sirven para salir. El viraje empieza
     /// antes del nodo, a la distancia de tangencia del giro, para que la curva salga del eje sin saltos. APROXIMADO.
     /// </summary>
-    internal static RunwayExit? DescribeExit(TaxiGraph graph, RunwayEntry e, int index, double landingHeadingDeg, double nodeAlongM)
+    internal static RunwayExit? DescribeExit(TaxiGraph graph, RunwayEntry e, int index, double landingHeadingDeg, double nodeAlongM,
+        GeoPoint? threshold = null)
     {
         var node = graph.Position(e.RunwayNode);
         var entry = graph.Position(e.EntryNode);
@@ -297,8 +304,22 @@ public static class FlightPlanner
         var speed = angle <= 50 ? 30.0 : angle <= 75 ? 20.0 : 15.0;
         // Radio de giro a esa velocidad con ~1,5 m/s² lateral (al menos 40 m) y tangencia r·tan(θ/2), al menos 40 m de recta.
         var v = speed * 0.514444;
-        var radius = Math.Max(40, v * v / 1.5);
-        var lead = Math.Max(40, radius * Math.Tan(angle / 2 * GeoMath.DegToRad));
+        var radius = Math.Max(MinExitRadiusM, v * v / ExitLateralAccelMs2);
+        // El rodaje arma el arco desde la proyección del nodo sobre el eje (ExitArc): la misma geometría para la velocidad.
+        var axis = threshold is { } thr ? graph.Projection.ToLocal(GeoMath.Destination(thr, landingHeadingDeg, nodeAlongM)) : node;
+        var arcBearing = Math.Atan2(entry.EastM - axis.EastM, entry.NorthM - axis.NorthM) * GeoMath.RadToDeg;
+        var arcTurn = Math.Min(175, Math.Abs(GeoMath.AngleDiffDeg(landingHeadingDeg, GeoMath.NormalizeDeg(arcBearing))));
+        var tan = Math.Tan(arcTurn / 2 * GeoMath.DegToRad);
+        // Una calle de salida corta no da para ese arco (el rodaje lo achicaba sin frenar: giro brusco en EGLL, ADR-195):
+        // se toma más despacio, con el radio que cabe hasta la entrada.
+        var maxRadius = LocalPoint.Distance(axis, entry) * 0.8 / Math.Max(tan, 1e-3);
+        if (radius > maxRadius)
+        {
+            radius = Math.Max(MinExitRadiusM, maxRadius);
+            speed = Math.Min(speed, Math.Sqrt(ExitLateralAccelMs2 * radius) / 0.514444);
+        }
+        // Unos metros más de recta: el rodaje deja 6 m antes del arco (ExitArc).
+        var lead = Math.Max(40, radius * tan + 6);
         return new RunwayExit(nodeAlongM - lead, nodeAlongM, angle, turn >= 0 ? 1 : -1, speed, index);
     }
 

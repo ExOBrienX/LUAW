@@ -37,7 +37,7 @@ public sealed partial class MainWindowViewModel
                 http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                 var json = await http.GetStringAsync(UpdateCheck.LatestReleaseApi);
                 latest = UpdateCheck.LatestVersion(json) ?? latest;
-                state = state with { LastCheckUtc = now, Latest = latest };
+                state = state with { LastCheckUtc = now, Latest = latest, Notes = UpdateCheck.LatestNotes(json) ?? state.Notes };
                 state.Save(path);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
@@ -47,11 +47,11 @@ public sealed partial class MainWindowViewModel
         }
         if (latest is null || !UpdateCheck.IsNewer(latest, AppVersion))
             return;
-        OfferUpdate(latest, showNotice: state.Dismissed != latest);
+        OfferUpdate(latest, showNotice: state.Dismissed != latest, notes: state.Notes);
     }
 
     /// <summary>Muestra que hay una versión nueva: en "Acerca de LUAW" y, si <paramref name="showNotice"/>, con un aviso.</summary>
-    public void OfferUpdate(string latest, bool showNotice = true)
+    public void OfferUpdate(string latest, bool showNotice = true, string? notes = null)
     {
         UpdateVersion = latest;
         Log(Tr.F("Hay una versión nueva de LUAW: {0} (tienes la {1}).", latest, AppVersion));
@@ -66,6 +66,8 @@ public sealed partial class MainWindowViewModel
             }, Tr.T("Ahora no"))
         {
             OnSecondary = () => RememberDismissed(latest),
+            // Qué trae, antes de ir a flightsim.to (ADR-192): las notas del Release, con sus secciones.
+            Details = notes is { Length: > 0 } n ? UpdateCheck.NoteLines(n) : null,
         };
     }
 

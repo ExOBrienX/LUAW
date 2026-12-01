@@ -722,62 +722,106 @@ public sealed class TaxiGraph
     /// <summary>Tramo de calle (no pista ni puesto) más cercano a p, a menos de <paramref name="maxM"/>. false si no hay.</summary>
     public bool NearestEdge(LocalPoint p, out int from, out int to, double maxM = 12)
     {
-        var best = maxM * maxM;
-        from = to = -1;
-        for (var n = 0; n < NodeCount; n++)
+        var index = EdgeGrid;
+        if (index.Nearest(_positions, p, maxM) is var i and >= 0)
         {
-            foreach (var e in _adjacency[n])
-            {
-                if (e.To < n || e.Type is TaxiPathType.Parking or TaxiPathType.Runway)
-                    continue;
-                var a = _positions[n];
-                var b = _positions[e.To];
-                var abE = b.EastM - a.EastM;
-                var abN = b.NorthM - a.NorthM;
-                var len2 = abE * abE + abN * abN;
-                var t = len2 > 0 ? Math.Clamp(((p.EastM - a.EastM) * abE + (p.NorthM - a.NorthM) * abN) / len2, 0, 1) : 0;
-                var dE = p.EastM - (a.EastM + abE * t);
-                var dN = p.NorthM - (a.NorthM + abN * t);
-                var d = dE * dE + dN * dN;
-                if (d < best)
-                {
-                    best = d;
-                    from = n;
-                    to = e.To;
-                }
-            }
+            (from, to) = (index.Edges[i].From, index.Edges[i].To);
+            return true;
         }
-        return from >= 0;
+        from = to = -1;
+        return false;
     }
 
     /// <summary>Nombre de la calle de rodaje más cercana a p ("" si no tiene nombre o está a más de <paramref name="maxM"/>).</summary>
     public string NearestTaxiwayName(LocalPoint p, double maxM = 15)
     {
-        var best = maxM * maxM;
-        var name = "";
-        for (var n = 0; n < NodeCount; n++)
+        var index = EdgeGrid;
+        return index.Nearest(_positions, p, maxM) is var i and >= 0 ? TaxiwayName(index.Edges[i].NameIndex) : "";
+    }
+
+    private EdgeIndex? _edgeGrid;
+
+    /// <summary>Se arma la primera vez que se usa, con el grafo ya construido (si dos hilos la arman a la vez, da lo mismo).</summary>
+    private EdgeIndex EdgeGrid => _edgeGrid ??= new EdgeIndex(this);
+
+    /// <summary>
+    /// Grilla de los tramos de calle (sin pistas ni puestos) para buscar el más cercano sin recorrer todo el aeropuerto
+    /// (ADR-196: el traspaso a rodaje tardaba ~300 ms en el hilo de SimConnect). Los tramos van numerados en el orden en que
+    /// los recorría la búsqueda completa y en un empate gana el de número menor: el resultado es el mismo que antes.
+    /// </summary>
+    private sealed class EdgeIndex
+    {
+        private const double CellM = 50;
+        public readonly (int From, int To, int NameIndex)[] Edges;
+        private readonly Dictionary<long, int[]> _cells;
+
+        public EdgeIndex(TaxiGraph g)
         {
-            foreach (var e in _adjacency[n])
+            var edges = new List<(int From, int To, int NameIndex)>();
+            var cells = new Dictionary<long, List<int>>();
+            for (var n = 0; n < g.NodeCount; n++)
             {
-                if (e.To < n || e.Type is TaxiPathType.Parking or TaxiPathType.Runway)
-                    continue;
-                var a = _positions[n];
-                var b = _positions[e.To];
-                var abE = b.EastM - a.EastM;
-                var abN = b.NorthM - a.NorthM;
-                var len2 = abE * abE + abN * abN;
-                var t = len2 > 0 ? Math.Clamp(((p.EastM - a.EastM) * abE + (p.NorthM - a.NorthM) * abN) / len2, 0, 1) : 0;
-                var dE = p.EastM - (a.EastM + abE * t);
-                var dN = p.NorthM - (a.NorthM + abN * t);
-                var d = dE * dE + dN * dN;
-                if (d < best)
+                foreach (var e in g._adjacency[n])
                 {
-                    best = d;
-                    name = TaxiwayName(e.NameIndex);
+                    if (e.To < n || e.Type is TaxiPathType.Parking or TaxiPathType.Runway)
+                        continue;
+                    var a = g._positions[n];
+                    var b = g._positions[e.To];
+                    var id = edges.Count;
+                    edges.Add((n, e.To, e.NameIndex));
+                    for (var cx = Cell(Math.Min(a.EastM, b.EastM)); cx <= Cell(Math.Max(a.EastM, b.EastM)); cx++)
+                    {
+                        for (var cy = Cell(Math.Min(a.NorthM, b.NorthM)); cy <= Cell(Math.Max(a.NorthM, b.NorthM)); cy++)
+                        {
+                            if (!cells.TryGetValue(Key(cx, cy), out var list))
+                                cells[Key(cx, cy)] = list = [];
+                            list.Add(id);
+                        }
+                    }
                 }
             }
+            Edges = [.. edges];
+            _cells = new Dictionary<long, int[]>(cells.Count);
+            foreach (var (k, v) in cells)
+                _cells[k] = [.. v];
         }
-        return name;
+
+        /// <summary>El tramo más cercano a menos de maxM (número en <see cref="Edges"/>), o −1.</summary>
+        public int Nearest(LocalPoint[] positions, LocalPoint p, double maxM)
+        {
+            var best = maxM * maxM;
+            var bestId = -1;
+            for (var cx = Cell(p.EastM - maxM); cx <= Cell(p.EastM + maxM); cx++)
+            {
+                for (var cy = Cell(p.NorthM - maxM); cy <= Cell(p.NorthM + maxM); cy++)
+                {
+                    if (!_cells.TryGetValue(Key(cx, cy), out var ids))
+                        continue;
+                    foreach (var id in ids)
+                    {
+                        var a = positions[Edges[id].From];
+                        var b = positions[Edges[id].To];
+                        var abE = b.EastM - a.EastM;
+                        var abN = b.NorthM - a.NorthM;
+                        var len2 = abE * abE + abN * abN;
+                        var t = len2 > 0 ? Math.Clamp(((p.EastM - a.EastM) * abE + (p.NorthM - a.NorthM) * abN) / len2, 0, 1) : 0;
+                        var dE = p.EastM - (a.EastM + abE * t);
+                        var dN = p.NorthM - (a.NorthM + abN * t);
+                        var d = dE * dE + dN * dN;
+                        if (d < best || (bestId >= 0 && d == best && id < bestId))
+                        {
+                            best = d;
+                            bestId = id;
+                        }
+                    }
+                }
+            }
+            return bestId;
+        }
+
+        private static int Cell(double m) => (int)Math.Floor(m / CellM);
+
+        private static long Key(int cx, int cy) => ((long)cx << 32) ^ (uint)cy;
     }
 
     /// <summary>

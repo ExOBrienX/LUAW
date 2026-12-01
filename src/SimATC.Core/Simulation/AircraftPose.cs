@@ -20,7 +20,9 @@ public readonly record struct AircraftPose(
     double LongitudinalSpeedKt = 0,
     double GearDown = 1,
     double FlapsPercent = 0,
-    double VerticalSpeedFpm = 0);
+    double VerticalSpeedFpm = 0,
+    // Velocidad de giro en tierra (°/s, positiva = rumbo creciente). Solo se escribe si el puente lo pide (ADR-196, prueba).
+    double YawRateDegPerS = 0);
 
 /// <summary>Luces exteriores de un avión IA (V-09: se manejan por eventos).</summary>
 [Flags]

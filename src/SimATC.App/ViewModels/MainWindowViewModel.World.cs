@@ -17,6 +17,15 @@ public partial class MainWindowViewModel
     private const double DirectorPeriodS = 10;
 
     private TrafficDirector? _director;
+    /// <summary>Hora del tráfico (ADR-194): la del PC, o la del simulador en modo experimental.</summary>
+    private readonly TrafficClock _trafficClock = new();
+
+    /// <summary>
+    /// Cada cuánto corre el director (segundos reales). Con la hora del simulador (experimental) y simrate alto, más
+    /// seguido: a ×8 cada 10 s reales serían 80 s de tráfico entre vueltas.
+    /// </summary>
+    private double DirectorPeriod() =>
+        _trafficClock.UseSimulatorTime ? Math.Max(2.5, DirectorPeriodS / Math.Max(1, _engine?.SimRate ?? 1)) : DirectorPeriodS;
     private WorldAirports? _world;
     private CancellationTokenSource? _directorCts;
 
@@ -46,6 +55,7 @@ public partial class MainWindowViewModel
         if (_director is null)
         {
             _director = new TrafficDirector(_world, routesPath, _matcher, _engine, Log);
+            _director.Now = () => _trafficClock.Now;
             // Rutas de VATSIM (ADR-061): lo guardado de otras sesiones, y se refresca en segundo plano desde ya: el primer
             // llenado usa los tipos de avión que se ven ahí (ADR-168).
             _director.Vatsim = VatsimRouteStore.Load(VatsimRouteStore.PathFor(SimATC.Core.AppPaths.Root));
@@ -78,7 +88,7 @@ public partial class MainWindowViewModel
             engine.ArrivalHandoff = f => Airport is { } a && _graph is { } g ? _director?.OnArrivalLanded(f, a, g) : null;
             engine.ArrivalParked += g =>
             {
-                if (Airport is not { } a || _director?.OnArrivalParked(g, a, DateTime.UtcNow) is not { } item)
+                if (Airport is not { } a || _director?.OnArrivalParked(g, a, _trafficClock.Now) is not { } item)
                     return;
                 // Se cambia por un avión estacionado del simulador, en el puesto y alineado (prueba de Marco: el que
                 // llegaba quedaba "suelto" y el simulador lo movía). Primero aparece el nuevo, después se borra el que rodó.
@@ -378,7 +388,12 @@ public partial class MainWindowViewModel
                 {
                     engine.Limits = EffectiveLimits;
                     var ctx = DirectorContextNow();
-                    await Task.Run(() => d.UpdateAsync(ctx, ct), ct);
+                    var jump = _trafficClock.TakeJump();
+                    await Task.Run(() =>
+                    {
+                        d.ShiftTime(jump); // salto de la hora del simulador (experimental): el programa sigue igual
+                        return d.UpdateAsync(ctx, ct);
+                    }, ct);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -387,7 +402,7 @@ public partial class MainWindowViewModel
             }
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(DirectorPeriodS), ct);
+                await Task.Delay(TimeSpan.FromSeconds(DirectorPeriod()), ct);
             }
             catch (OperationCanceledException)
             {
@@ -436,7 +451,7 @@ public partial class MainWindowViewModel
                     : Tr.F("{0}: baja la demanda: llegadas solo por {1}.", ap.Icao, string.Join("/", landing)));
         }
         _landingInUse = landing; // las de llegada abiertas ahora (ATIS y avisos, ADR-102)
-        return new DirectorContext(Airport, _graph, runway, UserState?.Position ?? Airport!.Reference, DateTime.UtcNow, parked, busy,
+        return new DirectorContext(Airport, _graph, runway, UserState?.Position ?? Airport!.Reference, _trafficClock.Now, parked, busy,
             EffectiveDensity, LandingRunways: landing, DepartureRunways: DepartureEnds);
     }
 

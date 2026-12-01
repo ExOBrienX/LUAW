@@ -107,6 +107,10 @@ public sealed record AppSettings
     public int MicThreshold { get; init; } = 35;
     /// <summary>Tecla para hablar (código de tecla virtual de Windows), o 0 si no se eligió.</summary>
     public int MicPttKey { get; init; }
+    /// <summary>Mando del botón para hablar (fabricante y producto, "VID_054C&amp;PID_0CE6", ADR-198), o "" si no se eligió.</summary>
+    public string MicPttPad { get; init; } = "";
+    /// <summary>Botón para hablar de ese mando (1 a 32, o 33 a 36 la cruceta), o 0.</summary>
+    public int MicPttPadButton { get; init; }
     /// <summary>El micrófono se abre solo cuando hay que colacionar (con un pitido) y se cierra al dejar de hablar.</summary>
     public bool MicAutoListen { get; init; } = true;
     /// <summary>Pitido al abrir y al cerrar el micrófono.</summary>
@@ -119,6 +123,8 @@ public sealed record AppSettings
     public bool MessageSound { get; init; } = true;
     /// <summary>Panel compacto siempre visible (RF-42c).</summary>
     public bool CompactAlwaysOnTop { get; init; } = true;
+    /// <summary>La ventana separada del radar siempre visible (ADR-188, pedido del formulario).</summary>
+    public bool RadarAlwaysOnTop { get; init; }
 
     /// <summary>Tráfico automático (etapas 6 y 7): salidas, llegadas y vuelos de la zona sin tocar nada.</summary>
     public bool AutoTraffic { get; init; } = true;
@@ -126,6 +132,8 @@ public sealed record AppSettings
     public int TrafficDensity { get; init; } = 100;
     /// <summary>Radio (NM) dentro del cual los vuelos se cargan en el simulador (ADR-089, de 20 a 100).</summary>
     public int InjectRadiusNm { get; init; } = 60;
+    /// <summary>Experimental (ADR-194): programar el tráfico con la hora del simulador y su simrate, no con la del PC.</summary>
+    public bool SimTimeExperimental { get; init; }
 
     /// <summary>Igualdad por valor, incluida la lista de carpetas (un record compararía la lista por referencia).</summary>
     public bool Equals(AppSettings? other) =>
@@ -136,14 +144,14 @@ public sealed record AppSettings
         && CopilotAskTaxi == other.CopilotAskTaxi && CopilotAskReady == other.CopilotAskReady
         && MaxGround == other.MaxGround && MaxAir == other.MaxAir && MaxTotal == other.MaxTotal && RadarFps == other.RadarFps
         && SimBriefUser == other.SimBriefUser && ExtraModelFolders.SequenceEqual(other.ExtraModelFolders)
-        && LastAirport == other.LastAirport && CompactAlwaysOnTop == other.CompactAlwaysOnTop && MessageSound == other.MessageSound && AtcLanguage == other.AtcLanguage && Phraseology == other.Phraseology && VoiceKokoroAtc == other.VoiceKokoroAtc
+        && LastAirport == other.LastAirport && CompactAlwaysOnTop == other.CompactAlwaysOnTop && RadarAlwaysOnTop == other.RadarAlwaysOnTop && MessageSound == other.MessageSound && AtcLanguage == other.AtcLanguage && Phraseology == other.Phraseology && VoiceKokoroAtc == other.VoiceKokoroAtc
         && VoiceEnabled == other.VoiceEnabled && VoiceVolume == other.VoiceVolume && VoiceFollowComVolume == other.VoiceFollowComVolume
         && VoiceSpeed.Equals(other.VoiceSpeed) && VoiceAtc == other.VoiceAtc && VoicePilots == other.VoicePilots && VoiceCopilot == other.VoiceCopilot
         && AutoTraffic == other.AutoTraffic && TrafficDensity == other.TrafficDensity && UsePlanRunways == other.UsePlanRunways
         && ApproachWatch == other.ApproachWatch && TrafficLevel == other.TrafficLevel && CustomParked == other.CustomParked
-        && InjectRadiusNm == other.InjectRadiusNm
+        && InjectRadiusNm == other.InjectRadiusNm && SimTimeExperimental == other.SimTimeExperimental
         && MicEnabled == other.MicEnabled && MicDevice == other.MicDevice && MicGain == other.MicGain && MicThreshold == other.MicThreshold
-        && MicPttKey == other.MicPttKey && MicAutoListen == other.MicAutoListen && MicBeep == other.MicBeep && MicAutoSend == other.MicAutoSend
+        && MicPttKey == other.MicPttKey && MicPttPad == other.MicPttPad && MicPttPadButton == other.MicPttPadButton && MicAutoListen == other.MicAutoListen && MicBeep == other.MicBeep && MicAutoSend == other.MicAutoSend
         && MicLivePreview == other.MicLivePreview && UiLanguage == other.UiLanguage;
 
     public override int GetHashCode() => HashCode.Combine(Mode, Strictness, MaxGround, RadarFps, SimBriefUser, LastAirport, ExtraModelFolders.Count);

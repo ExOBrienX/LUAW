@@ -16,16 +16,24 @@ public sealed record NoticeDialog(string Title, string Text, string Primary, Act
     public Action? OnSecondary { get; init; }
 
     public bool HasSecondary => Secondary is not null;
+
+    /// <summary>Detalle largo en secciones (las notas de una versión nueva, ADR-192), o null.</summary>
+    public IReadOnlyList<SimATC.Core.ReleaseNoteLine>? Details { get; init; }
+
+    public bool HasDetails => Details is { Count: > 0 };
 }
 
 public sealed partial class MainWindowViewModel
 {
     /// <summary>El aviso modal que se está mostrando, o null.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasNotice))]
+    [NotifyPropertyChangedFor(nameof(HasNotice), nameof(NoticeWidth))]
     public partial NoticeDialog? Notice { get; set; }
 
     public bool HasNotice => Notice is not null;
+
+    /// <summary>Más ancho con notas largas (las de una versión nueva, ADR-192).</summary>
+    public double NoticeWidth => Notice?.HasDetails == true ? 640 : 470;
 
     [RelayCommand]
     private void NoticePrimary()

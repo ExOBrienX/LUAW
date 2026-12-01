@@ -17,15 +17,6 @@ public partial class MainWindowViewModel
     /// <summary>Donación voluntaria (ADR-155): la app es y seguirá siendo gratis, sin funciones de pago.</summary>
     public const string DonateUrl = "https://ko-fi.com/exo_brienx";
 
-    /// <summary>
-    /// Formulario anónimo de comentarios y bugs (Google Forms de Marco, ADR-156). Se abre con la versión ya escrita
-    /// (<c>entry.1298392085</c> es la pregunta "LUAW version").
-    /// </summary>
-    public const string FeedbackUrl = "https://forms.gle/voKhCbMmKeNZTsLP9";
-
-    private const string FeedbackPrefillUrl =
-        "https://docs.google.com/forms/d/e/1FAIpQLSe3OQWs2Ar9ZjNNvyeY6_Wtt3yiUOq419IZAllJd-0VODQZ3w/viewform?usp=pp_url&entry.1298392085=";
-
     /// <summary>La versión de Directory.Build.props (sin el hash del commit que agrega el SDK).</summary>
     public static string AppVersion { get; } =
         (typeof(MainWindowViewModel).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "?")
@@ -75,8 +66,35 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private void OpenDonate() => OpenUrl(DonateUrl);
 
+    /// <summary>
+    /// "Reportar un problema" (ADR-189): arma el zip de logs (sin el usuario de Windows) y lo muestra en el Explorador, abre el
+    /// formulario de Tally con lo que LUAW sabe ya escrito y explica en tres pasos qué hacer. Sin zip (sin permiso para
+    /// escribir), igual abre el formulario.
+    /// </summary>
     [RelayCommand]
-    private void OpenFeedback() => OpenUrl(FeedbackPrefillUrl + Uri.EscapeDataString(AppVersion));
+    private void ReportProblem()
+    {
+        var zip = CreateLogsZip();
+        if (zip is not null)
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = true });
+        OpenUrl(Core.Diagnostics.ProblemReport.Url(ReportContext()));
+        Notice = new NoticeDialog(Tr.T("Reportar un problema"),
+            (zip is not null
+                ? Tr.F("1. Se guardó el zip de logs en tu escritorio ({0}), sin tu nombre de usuario de Windows, y se abrió su carpeta.", Path.GetFileName(zip))
+                : Tr.T("1. No se pudo guardar el zip de logs: búscalos en Diagnóstico → Abrir carpeta de datos → logs."))
+            + "\n" + Tr.T("2. En el navegador se abrió el formulario, con tu versión y aeropuerto ya escritos.")
+            + "\n" + Tr.T("3. Cuenta qué pasó y arrastra el zip al campo «Logs». Si es una idea, no hace falta."),
+            Tr.T("Entendido"));
+    }
 
+    /// <summary>Lo que el formulario recibe sin que el usuario lo escriba: nada personal.</summary>
+    private Core.Diagnostics.ProblemReport.Context ReportContext()
+    {
+        string? models = _matcher is { } m
+            ? $"FSLTL {m.CountFrom(Core.Fleet.ModelSource.Fsltl)} · AIG {m.CountFrom(Core.Fleet.ModelSource.Aig)}"
+            : null;
+        return new(AppVersion, Airport?.Icao, _settings.TrafficLevel.ToString(), _settings.Mode.ToString(), _settings.AtcLanguage.ToString(),
+            models, Plan?.Destination.Icao);
+    }
     private static void OpenUrl(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
 }

@@ -62,4 +62,42 @@ public class ProcedureGeometryTests
         Assert.True(GeoMath.DistanceM(last.Points[^1], c) < 1);
         Assert.False(shape.Segments[0].Approximate); // AAAAA-BBBBB sigue exacto
     }
+
+    /// <summary>
+    /// ADR-191 (EGLL MAXI1G y BPK7G desde la 27L): "FA RW27L, rumbo 268 hasta 583 ft" y "CI 268" antes de "CF LON55". El FA sale
+    /// de la cabecera (en el otro extremo de la pista): la salida no vuelve a ella ni da una vuelta, y el CI termina donde corta el
+    /// curso del CF.
+    /// </summary>
+    [Fact]
+    public void A_sid_starting_with_fa_from_the_runway_never_goes_back_or_loops()
+    {
+        var scel = SimAirports.Load("SCEL.json");
+        var end = ProcedureGeometry.FindRunwayEnd(scel, "17L")!.Value;
+        var threshold = GeoMath.Destination(end.LiftoffEnd, end.HeadingDeg + 180, 3500); // TEST DATA: la cabecera, atrás
+        var fix = GeoMath.Destination(GeoMath.Destination(end.LiftoffEnd, end.HeadingDeg, 4 * 1852), end.HeadingDeg - 90, 2 * 1852);
+        var fa = Leg(LegType.FA, "RW17L", threshold, end.HeadingDeg) with { FixType = "R", AltitudeConstraint = AltitudeConstraint.AtOrAbove, Altitude1Ft = scel.ElevationFt + 600 };
+        var ci = Leg(LegType.CI, "", default, end.HeadingDeg);
+        var cf = Leg(LegType.CF, "FIXAA", fix, GeoMath.NormalizeDeg(end.HeadingDeg - 30));
+        var sid = new Procedure("TEST1A", [], [new RunwayTransition(17, RunwayDesignator.Left, [fa, ci, cf])], []);
+        var shape = ProcedureGeometry.Sid(sid, scel, "17L", null);
+        var points = shape.Segments.SelectMany(s => s.Points).ToList();
+        var proj = new LocalProjection(end.LiftoffEnd);
+        double Along(GeoPoint p)
+        {
+            var l = proj.ToLocal(p);
+            var h = end.HeadingDeg * GeoMath.DegToRad;
+            return l.EastM * Math.Sin(h) + l.NorthM * Math.Cos(h);
+        }
+        // Nunca detrás del extremo de despegue (antes volvía 3,5 km a la cabecera).
+        Assert.All(points, p => Assert.True(Along(p) > -50, $"vuelve {Along(p):0} m atrás"));
+        // Sin vueltas: el rumbo nunca gira más de 90° respecto de la pista antes del fijo.
+        for (var i = 1; i < points.Count; i++)
+        {
+            if (GeoMath.DistanceM(points[i - 1], points[i]) < 1)
+                continue;
+            var h = GeoMath.InitialBearingDeg(points[i - 1], points[i]);
+            Assert.True(Math.Abs(GeoMath.AngleDiffDeg(end.HeadingDeg, h)) < 90, $"rumbo {h:0}° en el punto {i}");
+        }
+        Assert.True(GeoMath.DistanceM(points[^1], fix) < 1);
+    }
 }

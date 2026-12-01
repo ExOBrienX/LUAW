@@ -170,6 +170,12 @@ public sealed class TrafficEngine
     private volatile bool _pilotRunwayOccupied;
     private double _pilotRunwayClearInS;
 
+    /// <summary>
+    /// El aeropuerto activo (lo fija el director en cada vuelta), o null. Un vuelo sin control con pista en otro aeropuerto aterriza
+    /// ahí por su cuenta (ADR-187); al activo nunca, porque esas llegadas las secuencia el ATC.
+    /// </summary>
+    public string? ActiveAirportIcao { get; set; }
+
     /// <summary>El piloto en la secuencia de llegadas del aeropuerto activo, o null (en tierra, lejos o sin llegada).</summary>
     public PilotArrival? PilotArrival
     {
@@ -813,6 +819,13 @@ public sealed class TrafficEngine
         }
     }
 
+    /// <summary>
+    /// ¿Se retira este vuelo terminado? Lejos o virtual, sí; a la vista del piloto (inyectado a menos de
+    /// <see cref="VisualRadiusM"/>) no, salvo el que aterrizó en otro aeropuerto (ADR-187), que se quita al tomar la salida.
+    /// </summary>
+    internal static bool RemoveWhenFinished(AirborneAgent f, double distanceM) =>
+        f.Phase == FlightPhase.Finished && (f.LandsWithoutAtc || !(f.Injected && distanceM < VisualRadiusM));
+
     private void StepFlight(AirborneAgent f, double dt)
     {
         try
@@ -861,10 +874,15 @@ public sealed class TrafficEngine
                 }
                 if (ground is not null)
                 {
+                    var groundFtBefore = ground.AltitudeFt;
+                    ground.ContinueAtAltitude(f.AltitudeFt);
                     _agents.Add(ground);
                     _sent.Add((f.SentLights, f.SentEngines));
                     _throttleSent.Add(f.SentThrottle);
-                    _log(Tr.F("{0}: sale de la pista, rueda a su puesto.", f.Callsign));
+                    // Con lo que hay que mirar si el viraje de salida se ve raro (ADR-193): rumbo, cabeceo y velocidad antes y después.
+                    var before = f.Pose(1);
+                    _log(Tr.F("{0}: sale de la pista, rueda a su puesto (en el aire: rumbo {1:0}°, cabeceo {2:0.0}°, alabeo {3:0.0}°, {4:0} kt; en tierra: rumbo {5:0}°, {6:0} kt; altura {7:0.0} ft, con la elevación de los datos sería {8:0.0} ft).",
+                        f.Callsign, before.HeadingTrueDeg, before.PitchDeg, before.BankDeg, f.SpeedKt, ground.HeadingDeg, ground.SpeedKt, f.AltitudeFt, groundFtBefore));
                 }
                 else if (f.Injected)
                 {
@@ -880,6 +898,11 @@ public sealed class TrafficEngine
                 FlightFinished?.Invoke(f);
                 continue;
             }
+            if (!f.ControlledArrival && !f.LandsWithoutAtc && f.Landing is not null && ActiveAirportIcao is { } active
+                && !string.Equals(f.Destination, active, StringComparison.OrdinalIgnoreCase))
+                f.LandWithoutAtc();
+            if (f.TakeGoAroundLog() is { } goAround)
+                _log(Tr.F("{0}: motor y al aire por su cuenta ({1}).", f.Callsign, goAround));
             UpdateArrivalPreview(f);
             var distance = _hasUser ? GeoMath.DistanceM(f.Position, _userPosition) : double.MaxValue;
             // En ruta (ADR-089): los IA en crucero cerca del piloto hablan con su Centro, como en el ATC del simulador: primer
@@ -909,7 +932,9 @@ public sealed class TrafficEngine
             {
                 f.RadioStage = 0;
             }
-            if (f.Phase == FlightPhase.Finished && !(f.Injected && distance < VisualRadiusM))
+            // Excepción (ADR-187, idea de Marco): un vuelo a otro aeropuerto (no el activo) desaparece al tomar la salida
+            // de su pista aunque esté a la vista: ahí no tiene calles ni puesto, y si no, se acumulaban detenidos en la salida.
+            if (RemoveWhenFinished(f, distance))
             {
                 if (f.Injected)
                     _bridge.Remove(f.ObjectId);
@@ -1050,7 +1075,7 @@ public sealed class TrafficEngine
     /// <summary>Aviso de llegada (ADR-094): una vez por salida de pista prevista, en final corta o en la pista.</summary>
     private void UpdateArrivalPreview(AirborneAgent f)
     {
-        if (ArrivalPreview is not { } preview || !f.Injected)
+        if (ArrivalPreview is not { } preview || !f.Injected || f.LandsWithoutAtc) // la de otro aeropuerto no avisa en este (ADR-187)
             return;
         if (f.Landing is { } l && (f.Phase is FlightPhase.Flare or FlightPhase.Rollout
                 || f.Phase is FlightPhase.Approach or FlightPhase.Final && f.RemainingM < ArrivalPreviewFromM))

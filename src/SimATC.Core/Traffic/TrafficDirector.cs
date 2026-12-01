@@ -226,6 +226,9 @@ public sealed class TrafficDirector
     /// <summary>Puestos reservados por llegadas en el aire (para no estacionar ni asignar ahí).</summary>
     public IReadOnlyCollection<int> ReservedStands => (IReadOnlyCollection<int>)_reservedStands.Keys;
 
+    /// <summary>La hora del tráfico (ADR-194): la UTC del PC salvo con la hora del simulador experimental.</summary>
+    public Func<DateTime> Now { get; set; } = () => DateTime.UtcNow;
+
     /// <summary>Resumen para la interfaz.</summary>
     public string Status { get; private set; } = "";
 
@@ -243,6 +246,41 @@ public sealed class TrafficDirector
         _arrivalQueue.Clear();
         _passingQueue.Clear();
         _initialFillDone = false;
+    }
+
+    /// <summary>
+    /// Salto de la hora del tráfico (ADR-194, hora del simulador experimental): corre todos los horarios en esa diferencia
+    /// para que el programa siga igual relativo a la hora nueva. Sin esto, adelantar la hora haría salir a todos los
+    /// estacionados de golpe y atrasarla dejaría el aeropuerto sin salidas ni llegadas por horas. Desde el hilo del director.
+    /// </summary>
+    public void ShiftTime(TimeSpan delta)
+    {
+        if (delta == TimeSpan.Zero)
+            return;
+        _nextArrival = Shift(_nextArrival, delta);
+        _nextDeparture = Shift(_nextDeparture, delta);
+        _lastStd = Shift(_lastStd, delta);
+        _nextRotationCheck = Shift(_nextRotationCheck, delta);
+        _initialFillStart = Shift(_initialFillStart, delta);
+        _lastMeterLog = Shift(_lastMeterLog, delta);
+        foreach (var (id, s) in _schedule)
+            _schedule[id] = s with { Std = Shift(s.Std, delta) };
+        foreach (var (id, t) in _parkedSince)
+            _parkedSince[id] = Shift(t, delta);
+        for (var i = 0; i < _arrivalQueue.Count; i++)
+            _arrivalQueue[i] = (_arrivalQueue[i].Leg, Shift(_arrivalQueue[i].Since, delta));
+        for (var i = 0; i < _passingQueue.Count; i++)
+            _passingQueue[i] = (_passingQueue[i].Leg, Shift(_passingQueue[i].Since, delta));
+        _log(Tr.F("Salto de la hora del tráfico: {0:+0.0;-0.0} h, horarios corridos.", delta.TotalHours));
+    }
+
+    /// <summary>Corre una hora; los valores "sin fecha" (mínimo y máximo) quedan igual y nunca se desborda.</summary>
+    internal static DateTime Shift(DateTime t, TimeSpan delta)
+    {
+        if (t == DateTime.MinValue || t == DateTime.MaxValue)
+            return t;
+        var ticks = t.Ticks + delta.Ticks;
+        return ticks <= DateTime.MinValue.Ticks || ticks >= DateTime.MaxValue.Ticks ? t : new DateTime(ticks, t.Kind);
     }
 
     /// <summary>
@@ -506,6 +544,7 @@ public sealed class TrafficDirector
         {
             ReplanArrivals(airport, ctx);
             TakeOverArrivals(airport, ctx, runway);
+            _engine.ActiveAirportIcao = airport.Icao;
             var rate = HourlyRate(airport, ctx, routes.ArrivalsTo(airport.Icao).Count);
             if (!_initialFillDone)
             {
@@ -577,6 +616,13 @@ public sealed class TrafficDirector
     /// <summary>Lo que pesa un destino con un solo indicativo en la base (muchos son vuelos sueltos o viejos); con dos o más, 1.</summary>
     public const double SingleCallsignWeight = 0.5;
 
+    /// <summary>
+    /// Peso de un destino según cuántos indicativos (vuelos) tiene en la base (ADR-190): raíz cuadrada, para que cuente la
+    /// frecuencia sin que el ruido de la base (números viejos o variantes) domine. Antes valía 1 por destino: Qatar, con un solo
+    /// destino (Doha) y 109 indicativos en Heathrow, pesaba lo mismo que una aerolínea con un vuelo a la semana.
+    /// </summary>
+    public static double DestinationWeight(int callsigns) => callsigns <= 1 ? SingleCallsignWeight : Math.Sqrt(callsigns);
+
     public static RouteList BuildRouteList(string icao, IReadOnlyList<WorldLeg> legs, WorldAirports airports,
         Func<string, bool>? cargo = null, Func<string, bool>? foreign = null)
     {
@@ -594,7 +640,7 @@ public sealed class TrafficDirector
                 return new RouteAirline(g.Key, g.Key, true, cargo?.Invoke(g.Key) == true, [], destinations.Select(d => d.Key).ToList(), [])
                 {
                     LegsNm = nm,
-                    Weight = destinations.Sum(d => d.Count() > 1 ? 1 : SingleCallsignWeight),
+                    Weight = destinations.Sum(d => DestinationWeight(d.Count())),
                     Foreign = foreign?.Invoke(g.Key) == true,
                 };
             })
@@ -729,7 +775,7 @@ public sealed class TrafficDirector
         // salía con el tope de una pista, el reparto veía poca demanda y dejaba una sola pista mixta, que a su vez topaba la
         // demanda (KEWR 2026-11-15: 12 llegadas por hora a las 18 Z, con 35-40 reales).
         var potential = new string[Math.Clamp(Atc.ActiveRunwaySelector.AirlineRunwayCount(airport), 1, 2)];
-        var ctx = new DirectorContext(airport, null, null, airport.Reference, DateTime.UtcNow, [], new HashSet<int>(), density)
+        var ctx = new DirectorContext(airport, null, null, airport.Reference, Now(), [], new HashSet<int>(), density)
         {
             LandingRunways = potential,
         };
@@ -1175,6 +1221,7 @@ public sealed class TrafficDirector
     /// </summary>
     private int PickWideGate(DirectorContext ctx, AirportData airport, AircraftModel model, string airline, double halfSpan)
     {
+        var partners = ParkedFleetPlanner.TerminalPartners(airport, airline);
         if (ctx.Graph is not { } graph || WideStands.For(airport, graph) is not { Max: > 0 } wide)
             return -1;
         var now = ctx.Parked.Count(q => q.Aircraft.WideHalfSpanM > 0) + _wideAt.Keys.Count(_reservedStands.ContainsKey);
@@ -1188,7 +1235,7 @@ public sealed class TrafficDirector
             if (wide.BackFor(i, model, halfSpan) is null || GeoMath.DistanceM(p.Position, ctx.Pilot) < ParkedFleetPlanner.UserClearanceM + halfSpan + 20
                 || !StandFree(airport, i, ctx, halfWidthM: halfSpan + WideStands.WingMarginM))
                 continue;
-            var score = -ParkedFleetPlanner.AirlinePenalty(p, airline) + Math.Min(60, wide.ExitHalfM(i)) + _rng.NextDouble() * 20;
+            var score = -ParkedFleetPlanner.AirlinePenalty(p, airline, partners) + Math.Min(60, wide.ExitHalfM(i)) + _rng.NextDouble() * 20;
             if (score > bestScore)
             {
                 bestScore = score;
@@ -1206,6 +1253,7 @@ public sealed class TrafficDirector
         // (ADR-089: en SCIE, 4 puertas, una llegada se quedó sin puesto y pasó de largo sobre el aeropuerto).
         // Un fuselaje ancho de pasajeros: su puerta; si los datos no tienen, una donde quepa de verdad, antes que una plataforma
         // de carga (ADR-167).
+        var partners = ParkedFleetPlanner.TerminalPartners(airport, airline); // su terminal, si el escenario trae listas (ADR-193)
         var widePax = !cargo && TypeReach.Wide(model);
         for (var pass = widePax ? -1 : 0; pass < 2; pass++)
         {
@@ -1227,7 +1275,7 @@ public sealed class TrafficDirector
                     continue;
                 // Preferir su aerolínea, su clase (carga o pasajeros) y el puesto más justo (los grandes quedan para los
                 // grandes); algo de azar.
-                var score = ParkedFleetPlanner.AirlinePenalty(p, airline) + ParkedFleetPlanner.KindPenalty(p, cargo)
+                var score = ParkedFleetPlanner.AirlinePenalty(p, airline, partners) + ParkedFleetPlanner.KindPenalty(p, cargo)
                     + Math.Abs(p.RadiusM - halfSpan) + _rng.NextDouble() * 10;
                 if (score < bestScore)
                 {
@@ -1340,8 +1388,12 @@ public sealed class TrafficDirector
         AircraftModel model)
     {
         var taken = new HashSet<string>(_schedule.Values.Select(v => v.Callsign), StringComparer.Ordinal);
-        var own = legs.Where(l => l.Airline == airline && !_active.ContainsKey(l.Callsign) && !taken.Contains(l.Callsign)
-            && InReach(l, model)).ToList();
+        // Un fuselaje ancho estacionado sale en un tramo largo si la aerolínea tiene alguno (ADR-197: un A388 de BAW salía a
+        // Copenhague). Como PickModel: un ancho de pasajeros en tramo corto solo a veces, y un A380/747 nunca.
+        var shortOk = !TypeReach.Wide(model) || ModelMatcher.IsCargo(model)
+            || model.Wake != WakeCategory.Super && _rng.NextDouble() < WideOnShortLeg;
+        var own = PreferLong(legs.Where(l => l.Airline == airline && !_active.ContainsKey(l.Callsign) && !taken.Contains(l.Callsign)
+            && InReach(l, model)).ToList(), LegNm, shortOk);
         if (returnTo is not null && own.Where(l => l.Destination == returnTo).ToList() is { Count: > 0 } back)
             return back[_rng.Next(back.Count)];
         // Con más peso los destinos a los que ese tipo se ha visto volar (ADR-168).
@@ -1352,14 +1404,32 @@ public sealed class TrafficDirector
             return null;
         // Ya usados todos sus indicativos: otro vuelo a uno de sus destinos de verdad (ADR-167; antes, a cualquier destino del
         // aeropuerto, aunque esa aerolínea no volara ahí).
-        var known = legs.Where(l => l.Airline == airline && InReach(l, model)).ToList();
+        var known = PreferLong(legs.Where(l => l.Airline == airline && InReach(l, model)).ToList(), LegNm, shortOk);
         if (known.Count > 0)
             return new WorldLeg(fallbackCallsign, airline, origin, returnTo ?? known[_rng.Next(known.Count)].Destination);
         var any = legs[_rng.Next(legs.Count)];
-        for (var i = 0; i < 40 && !InReach(any, model); i++)
+        for (var i = 0; i < 40 && (!InReach(any, model) || !shortOk && LegNm(any) < TypeReach.WideShortNm); i++)
             any = legs[_rng.Next(legs.Count)];
         return new WorldLeg(fallbackCallsign, airline, origin, returnTo ?? any.Destination);
     }
+
+    /// <summary>
+    /// Sin <paramref name="shortOk"/>, solo los tramos de al menos <see cref="TypeReach.WideShortNm"/> (o de distancia
+    /// desconocida); si no queda ninguno, todos (una aerolínea que solo vuela corto desde ahí).
+    /// </summary>
+    internal static List<WorldLeg> PreferLong(List<WorldLeg> legs, Func<WorldLeg, double> nm, bool shortOk)
+    {
+        if (shortOk || legs.Count == 0)
+            return legs;
+        var longer = legs.FindAll(l => !(nm(l) < TypeReach.WideShortNm));
+        return longer.Count > 0 ? longer : legs;
+    }
+
+    /// <summary>Distancia del tramo (NM), o NaN si falta alguno de los aeropuertos.</summary>
+    private double LegNm(WorldLeg leg) =>
+        _airports.Find(leg.Origin) is { } o && _airports.Find(leg.Destination) is { } d
+            ? GeoMath.DistanceM(o.Position, d.Position) / Nm
+            : double.NaN;
 
     /// <summary>Lanza el estacionado cuya hora de salida ya llegó (el más atrasado primero).</summary>
     private async Task TryDepartureAsync(DirectorContext ctx, AirportData airport, CancellationToken ct)
@@ -1501,6 +1571,25 @@ public sealed class TrafficDirector
     }
 
     /// <summary>
+    /// Salida lanzada a mano desde la interfaz (ADR-197): toma su vuelo programado (indicativo real, destino y ruta ya armada)
+    /// como una salida automática. Antes salía con su número de cola y, al despegar, un destino al azar de cualquier aerolínea
+    /// (BAW9747 en A388 a Copenhague). null si no tiene vuelo programado.
+    /// </summary>
+    public string? TakeForManualLaunch(InjectedParked p)
+    {
+        if (!_scheduledLegs.TryRemove(p.ObjectId, out var leg))
+            return null;
+        _parkedPlans.TryRemove(p.ObjectId, out var pp);
+        _schedule.TryRemove(p.ObjectId, out _);
+        _parkedSince.TryRemove(p.ObjectId, out _);
+        _active[leg.Callsign] = new FlightInfo(leg, p.Aircraft.Match, Window: false,
+            pp?.Callsign == leg.Callsign ? pp.Route : null, pp?.Callsign == leg.Callsign ? pp.Plan : null,
+            pp?.Callsign == leg.Callsign ? pp.Runway : null);
+        _log(Tr.F("{0}: salida a mano a {1} desde {2}.", leg.Callsign, leg.Destination, p.Aircraft.Parking.DisplayName));
+        return leg.Callsign;
+    }
+
+    /// <summary>
     /// Relevo del motor (en su hilo): la salida que despegó sigue su plan completo, armado ahora con la pista real por la que
     /// salió: SID, ruta, STAR y aproximación de su destino.
     /// </summary>
@@ -1508,18 +1597,21 @@ public sealed class TrafficDirector
     {
         if (!_active.TryGetValue(d.Callsign, out var info))
         {
-            // Lanzada a mano: un destino real del aeropuerto.
+            // Lanzada a mano sin vuelo programado: un destino real de su aerolínea, al alcance y del tamaño de su avión
+            // (ADR-197; antes, cualquier destino del aeropuerto).
             var legs = _routes?.DeparturesFrom(airport.Icao);
             if (legs is null || legs.Count == 0)
                 return null;
-            var any = legs[_rng.Next(legs.Count)];
-            info = new FlightInfo(new WorldLeg(d.Callsign, d.Callsign.Length >= 3 ? d.Callsign[..3] : d.Callsign, airport.Icao, any.Destination),
-                null, false);
+            var airline = d.Callsign.Length >= 3 ? d.Callsign[..3] : d.Callsign;
+            var manualModel = _matcher.Match(airline, d.TypeDesignator, d.Callsign)?.Model;
+            var picked = manualModel is not null ? PickDepartureLeg(legs, airline, d.Callsign, airport.Icao, null, manualModel) : null;
+            var destination = picked?.Destination ?? legs[_rng.Next(legs.Count)].Destination;
+            info = new FlightInfo(new WorldLeg(d.Callsign, airline, airport.Icao, destination), null, false);
             _active[d.Callsign] = info;
         }
         if (_airports.Find(info.Leg.Destination) is not { } dest || d.RunwayIdent is not { } runway)
             return null;
-        var ctx = (_lastContext ?? new DirectorContext(airport, null, runway, airport.Reference, DateTime.UtcNow, [], new HashSet<int>(), 100))
+        var ctx = (_lastContext ?? new DirectorContext(airport, null, runway, airport.Reference, Now(), [], new HashSet<int>(), 100))
             with { Airport = airport };
         var origin = new WorldAirport(airport.Icao, airport.Reference, airport.ElevationFt);
         var ends = EndsFor(info.Leg, origin, dest, d.Category, ctx, runway);

@@ -41,13 +41,41 @@ public static class ProcedureGeometry
     /// <summary>Largo de un tramo que termina en vectores o en una interceptación (m): solo indica el rumbo.</summary>
     public const double StubM = 2 * UnitConversions.MetersPerNauticalMile;
 
+    /// <summary>Más lejos que esto (m) no se cree una interceptación (rumbos casi paralelos): queda el tramo fijo.</summary>
+    public const double MaxInterceptM = 15 * UnitConversions.MetersPerNauticalMile;
+
+    /// <summary>
+    /// Distancia (m) por el rumbo <paramref name="courseDeg"/> desde <paramref name="from"/> hasta cortar la línea del curso con
+    /// que el tramo <paramref name="next"/> llega a su fijo (CF). Null si el tramo no tiene curso y fijo, o si el corte queda
+    /// pasado el fijo o muy lejos; si quedó atrás, 0,3 NM (gira enseguida, para que el viraje tenga dónde empezar).
+    /// </summary>
+    public static double? InterceptM(GeoPoint from, double courseDeg, ProcedureLeg next)
+    {
+        if (next.Type != LegType.CF || next.FixIcao.Length == 0 || next.FixPosition is { LatDeg: 0, LonDeg: 0 })
+            return null;
+        var proj = new LocalProjection(from);
+        var fix = proj.ToLocal(next.FixPosition);
+        double ax = Math.Sin(courseDeg * GeoMath.DegToRad), ay = Math.Cos(courseDeg * GeoMath.DegToRad);
+        double bx = Math.Sin(next.CourseDeg * GeoMath.DegToRad), by = Math.Cos(next.CourseDeg * GeoMath.DegToRad);
+        // from + t·a = fix + s·b  (s ≤ 0: antes del fijo, por su curso de llegada)
+        var det = ax * -by - ay * -bx;
+        if (Math.Abs(det) < 0.05)
+            return null;
+        var t = (fix.EastM * -by - fix.NorthM * -bx) / det;
+        var s = (ax * fix.NorthM - ay * fix.EastM) / det;
+        if (t > MaxInterceptM || s > 0)
+            return null;
+        // El corte quedó atrás (la pista ya pasó esa línea): gira enseguida, como el avión real.
+        return Math.Max(t, 0.3 * UnitConversions.MetersPerNauticalMile);
+    }
+
     /// <summary>
     /// Arma la forma de los tramos dados. <paramref name="start"/>/<paramref name="startHeadingDeg"/>: de dónde parte
     /// (el extremo de despegue de la pista para una SID); null si empieza en su primer punto (STAR, aproximación).
     /// </summary>
     /// <param name="runwayEnd">Ubica un punto de pista ("RW02") en su cabecera; null deja la posición del simulador.</param>
     public static ProcedureShape Build(IReadOnlyList<ProcedureLeg> legs, GeoPoint? start, double startHeadingDeg, double startAltFt,
-        double transitionAltitudeFt, Func<string, GeoPoint?>? runwayEnd = null)
+        double transitionAltitudeFt, Func<string, GeoPoint?>? runwayEnd = null, bool interceptNextCourse = false)
     {
         var segments = new List<ShapeSegment>();
         var waypoints = new List<ShapeWaypoint>();
@@ -79,8 +107,9 @@ public static class ProcedureGeometry
             exact.Add(pts[^1]);
         }
 
-        foreach (var leg in legs)
+        for (var legIndex = 0; legIndex < legs.Count; legIndex++)
         {
+            var leg = legs[legIndex];
             var hasFix = leg.FixIcao.Length > 0 && !(leg.FixPosition.LatDeg == 0 && leg.FixPosition.LonDeg == 0);
             var altText = AltitudeText(leg, transitionAltitudeFt);
             var speedText = SpeedText(leg);
@@ -149,6 +178,11 @@ public static class ProcedureGeometry
             else
             {
                 distance = StubM;
+                // "Hasta interceptar" (CI, VI) en una SID: hasta cortar el curso del tramo siguiente hacia su fijo (ADR-191: con 2 NM fijos, la
+                // BPK7G de EGLL pasaba el curso y volvía en gancho).
+                if (interceptNextCourse && leg.Type is LegType.CI or LegType.VI && legIndex + 1 < legs.Count
+                    && InterceptM(from, course, legs[legIndex + 1]) is { } toIntercept)
+                    distance = toIntercept;
                 label = leg.Type is LegType.VM or LegType.FM ? Tr.T("vectores") : "";
             }
             // Con su viraje estimado desde el rumbo que traía (ADR-102: antes partía en el rumbo nuevo, con un quiebre).
@@ -223,8 +257,13 @@ public static class ProcedureGeometry
             while (legs.Count > 0 && legs[0].FixIcao.StartsWith("RW", StringComparison.Ordinal)
                    && legs[0].Type is LegType.IF or LegType.TF or LegType.CF or LegType.DF)
                 legs.RemoveAt(0);
+            // "FA RW27L" (desde la cabecera, rumbo hasta altitud) arranca en la pista, no va a ella: sin el fijo, el rumbo sale del
+            // extremo de despegue (ADR-191, EGLL: MAXI1G y BPK7G volvían 2 NM a la cabecera, al este, y daban una vuelta completa).
+            if (legs.Count > 0 && legs[0].FixIcao.StartsWith("RW", StringComparison.Ordinal) && legs[0].Type is LegType.FA or LegType.FC
+                    or LegType.FD or LegType.FM)
+                legs[0] = legs[0] with { FixIcao = "", FixPosition = default };
         }
-        return Build(legs, start, heading, airport.ElevationFt, TransitionAltitude(airport), id => RunwayFix(airport, id));
+        return Build(legs, start, heading, airport.ElevationFt, TransitionAltitude(airport), id => RunwayFix(airport, id), interceptNextCourse: true);
     }
 
     public static ProcedureShape Star(Procedure star, AirportData airport, string? runway, string? transition)

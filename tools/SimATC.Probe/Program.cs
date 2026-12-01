@@ -42,6 +42,28 @@ if (args.Contains("--kokoro"))
     return KokoroCommand.Run(args.Contains("en"), threads, args.Contains("--fp16"));
 }
 
+// Con --joystick: los mandos que ve Windows y cada botón que se aprieta, para el botón de hablar (ADR-198).
+if (args.Contains("--joystick"))
+    return await JoystickCommand.RunAsync();
+
+// Con --arrival ICAO PISTA "título" [millas, 12 por defecto]: una sola llegada con el motor de LUAW, de la final al puesto (ADR-196).
+var arrivalArg = Array.IndexOf(args, "--arrival");
+if (arrivalArg >= 0 && arrivalArg + 3 < args.Length)
+    return await ArrivalCommand.RunAsync(args[arrivalArg + 1], args[arrivalArg + 2], args[arrivalArg + 3],
+        arrivalArg + 4 < args.Length && double.TryParse(args[arrivalArg + 4], NumberStyles.Float, CultureInfo.InvariantCulture, out var an) ? an : 12);
+
+// Con --turn "título" [metros]: un avión que rueda en circuito delante del tuyo, para ver si se ladea al virar (ADR-196).
+var turnArg = Array.IndexOf(args, "--turn");
+if (turnArg >= 0 && turnArg + 1 < args.Length)
+    return await TurnCommand.RunAsync(args[turnArg + 1],
+        turnArg + 2 < args.Length && double.TryParse(args[turnArg + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out var tm) ? tm : 120);
+
+// Con --lights "título" [metros]: un avión frente al tuyo y sus luces con teclas (ADR-193).
+var lightsArg = Array.IndexOf(args, "--lights");
+if (lightsArg >= 0 && lightsArg + 1 < args.Length)
+    return await LightsCommand.RunAsync(args[lightsArg + 1],
+        lightsArg + 2 < args.Length && double.TryParse(args[lightsArg + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out var m) ? m : 150);
+
 var titlesArg = Array.IndexOf(args, "--titles");
 if (titlesArg >= 0)
     return await TitlesCommand.RunAsync(titlesArg + 1 < args.Length ? args[titlesArg + 1] : null);

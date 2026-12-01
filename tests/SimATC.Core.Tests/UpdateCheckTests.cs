@@ -55,4 +55,25 @@ public class UpdateCheckTests
             Directory.Delete(dir, true);
         }
     }
+
+    /// <summary>ADR-192: el aviso de versión nueva muestra las notas del Release, por secciones.</summary>
+    [Fact]
+    public void The_release_notes_come_from_the_release_and_split_into_sections()
+    {
+        const string json = """{"tag_name":"v0.9.7-beta.1","body":"0.9.7-beta.1\r\n\r\nThanks for every report.\r\n\r\nRADAR\r\n- Runway markings.\r\n- Silhouettes.\r\n\r\n## Known issues\r\n* One thing.\r\n```\r\n"}""";
+        var notes = UpdateCheck.LatestNotes(json)!;
+        var lines = UpdateCheck.NoteLines(notes);
+        Assert.Equal(
+        [
+            new ReleaseNoteLine(ReleaseNoteKind.Text, "Thanks for every report."),
+            new ReleaseNoteLine(ReleaseNoteKind.Header, "RADAR"),
+            new ReleaseNoteLine(ReleaseNoteKind.Bullet, "Runway markings."),
+            new ReleaseNoteLine(ReleaseNoteKind.Bullet, "Silhouettes."),
+            new ReleaseNoteLine(ReleaseNoteKind.Header, "Known issues"),
+            new ReleaseNoteLine(ReleaseNoteKind.Bullet, "One thing."),
+        ], lines);
+        Assert.Null(UpdateCheck.LatestNotes("""{"tag_name":"v1"}"""));
+        // Una corrección de la misma versión (beta.2) es más nueva: así se publica una versión de arreglos.
+        Assert.True(UpdateCheck.IsNewer("0.9.6-beta.2", "0.9.6-beta.1"));
+    }
 }

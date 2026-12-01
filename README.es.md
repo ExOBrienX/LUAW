@@ -48,8 +48,10 @@ Delivery, Ground, Torre, Salida, Centro, Aproximación y la Torre y el Ground de
 <td width="50%" valign="top">
 
 ### Tres formas de hablar
-**Texto** (TAB, flechas y Enter), **voz** con tecla para hablar y reconocimiento local, o un **copiloto** que colaciona
-y sintoniza por ti. Las voces del ATC y de los otros pilotos corren en la CPU, con efecto de radio.
+**Texto** (TAB, flechas y Enter), **voz** con reconocimiento local, o un **copiloto** que colaciona y sintoniza por ti.
+Para hablar sirve una **tecla o cualquier botón de un mando**: joystick, HOTAS, palanca de gases o mando de consola
+(cruceta incluida), aunque el simulador esté en primer plano. Las voces del ATC y de los otros pilotos corren en la CPU,
+con efecto de radio.
 
 </td>
 </tr>
@@ -57,27 +59,41 @@ y sintoniza por ti. Las voces del ATC y de los otros pilotos corren en la CPU, c
 <td valign="top">
 
 ### Tráfico real en cualquier aeropuerto
-Vuelos reales por indicativo, con rutas de VATSIM o por aerovías del simulador. Estacionados, pushbacks, rodajes con
-cruces y sentidos, colas en el punto de espera, despegues, llegadas secuenciadas, esperas y motor y al aire. Usa los
-modelos de **FSLTL** y **AIG** que ya tengas.
+Vuelos reales por indicativo, con rutas de VATSIM o por aerovías del simulador. Pushbacks, rodajes con cruces y
+sentidos, colas en el punto de espera, despegues, llegadas secuenciadas, esperas, motor y al aire y salidas de pista
+suaves. Las pistas salen del viento y de la demanda: una sola mixta con poco tráfico, llegadas y salidas separadas en
+paralelas cuando hay mucho. Usa los modelos de **FSLTL** y **AIG** que ya tengas.
 
 </td>
 <td valign="top">
 
-### Plan desde SimBrief
-Briefing, SID, STAR y aproximación dibujadas como en el FMS. Eliges la pista con el punto verde de las que están en
-uso; el ATC sigue la carta: restricciones de la STAR, velocidad publicada, «ILS Zulu … via SNOOK», vectores a la final.
+### Un aeropuerto creíble
+Cada aerolínea se estaciona en sus puestos y su terminal cuando el escenario lo indica (también escenarios de la
+comunidad); la carga va a las plataformas de carga, los fuselajes anchos a las puertas grandes y un A380 a los puestos
+donde cabe. Libreas reales, tipos de avión según la distancia y sin aerolíneas que ya no vuelan. Siempre quedan puestos
+libres para las llegadas de la próxima hora.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### Radar y frecuencia viva
-Radar en la app y en la **EFB** del avión, con rutas, procedimientos y la ficha de cada vuelo. En la frecuencia
-escuchas a los controladores hablar con los demás aviones.
+### Plan desde SimBrief
+Briefing, SID, STAR y aproximación dibujadas como en el FMS. Al cargar el plan eliges la pista de salida entre las que
+están en uso; el ATC sigue la carta: restricciones de la STAR, velocidad publicada, «ILS Zulu … via SNOOK», vectores a
+la final. Entras a la secuencia de llegadas como un vuelo más.
 
 </td>
+<td valign="top">
+
+### Radar y frecuencia viva
+Radar en la app y en la **EFB** del avión, con las pistas en uso, rutas, procedimientos, siluetas y la ficha de cada
+vuelo («por qué este avión» incluido). Puede ir en su propia ventana, siempre encima. En la frecuencia escuchas a los
+controladores hablar con los demás aviones.
+
+</td>
+</tr>
+<tr>
 <td valign="top">
 
 ### Bajo consumo
@@ -85,8 +101,29 @@ El motor no asigna memoria en su ciclo caliente. Solo los vuelos cercanos están
 resto sigue volando virtual y **ningún avión desaparece a la vista**. Cero VRAM.
 
 </td>
+<td valign="top">
+
+### Hecho para probarse
+Interfaz en **español o inglés**. LUAW avisa cuando hay una versión nueva y qué trae, te dice qué modelos de tráfico te
+faltan, y **Reportar un problema** junta tus logs en un zip (sin tu usuario de Windows) y abre el formulario por ti.
+
+</td>
 </tr>
 </table>
+
+<details>
+<summary><b>Ajustes que conviene conocer</b></summary>
+
+| Ajuste | Qué hace |
+|---|---|
+| Nivel de tráfico | **Promedio** (el aeropuerto como es, recomendado), **Bajo**, **Medio**, **Alto** o **Personalizado** (estacionados y % del horario real) |
+| Radio de carga | Los vuelos dentro de él están en el simulador (20 a 100 NM); los demás siguen volando virtuales y vuelven al acercarte |
+| Tecla o botón para hablar | **Elegir…** y luego cualquier tecla o botón de un mando; funciona con el simulador en primer plano |
+| Copiloto | Colaciona por ti, hace los llamados de rutina, o solo responde cuando no colacionas a tiempo |
+| Vigilancia de la aproximación | Completa (avisos y motor y al aire), solo avisos o apagada: velocidad, senda y estabilización en final |
+| Hora del simulador (experimental) | Apagada por defecto: el tráfico sigue la hora UTC real de tu PC. Encendida: sigue el reloj del simulador y se acelera con el simrate |
+
+</details>
 
 <p align="center"><picture><img src="docs/readme/divider.svg" alt="" width="100%" /></picture></p>
 
@@ -168,8 +205,8 @@ Cada instrucción espera su colación, y el ATC la revisa: si dices otro número
 
 <table>
 <tr>
-<td align="center"><h3>57 000</h3><sub>líneas de C#</sub></td>
-<td align="center"><h3>800+</h3><sub>tests en verde</sub></td>
+<td align="center"><h3>65 000</h3><sub>líneas de C#</sub></td>
+<td align="center"><h3>950+</h3><sub>tests en verde</sub></td>
 <td align="center"><h3>626 000</h3><sub>rutas reales por indicativo</sub></td>
 <td align="center"><h3>&lt; 0,5 ms</h3><sub>por paso del motor (p50)</sub></td>
 <td align="center"><h3>0 B</h3><sub>asignados en el ciclo caliente</sub></td>
@@ -209,7 +246,8 @@ Toda la lógica vive en `SimATC.Core`, que no conoce SimConnect ni la interfaz: 
 
 **Pasos**
 
-1. Descarga el último `LUAW-…-win-x64.zip` de [Releases](https://github.com/ExOBrienX/LUAW/releases).
+1. Descarga el último `LUAW-…-win-x64.zip` de [Releases](https://github.com/ExOBrienX/LUAW/releases) o de
+   [flightsim.to](https://flightsim.to/addon/119356/luaw-atc-and-ai-traffic-for-msfs-2024-beta).
 2. Descomprímelo donde quieras y abre `LUAW\LUAW.exe` (trae .NET incluido). No está firmado, así que Windows puede
    preguntar: «Más información» → «Ejecutar de todas formas».
 3. En el simulador, una vez: tráfico IA nativo apagado, volumen del ATC nativo en 0 y sin plan IFR cargado ahí.
@@ -236,6 +274,8 @@ cerrarla y volver a abrirla con el simulador abierto: limpia sus aviones al sali
 
 ```bash
 dotnet run --project tools/SimATC.Probe -- --route SCIE SCEL 20                        # arma y muestra una ruta
+dotnet run --project tools/SimATC.Probe -- --arrival EGLL 27R "FSLTL"                  # una sola llegada, de la final al puesto
+dotnet run --project tools/SimATC.Probe -- --joystick                                   # los botones de tus mandos, en vivo
 dotnet run --project tools/SimATC.Headless -- --scenario scel-busy-morning --speed 20  # tráfico sin el simulador
 dotnet run --project tools/SimATC.UiShots -- ui-shots 1500 900 5                       # capturas de la interfaz
 python tools/headless-batch.py --top 40                                                # lote en muchos aeropuertos
@@ -269,14 +309,17 @@ dotnet run -c Release --project tests/SimATC.Benchmarks
 
 ## Estado
 
-**Beta (0.9).** Probado en vuelos IFR largos en Sudamérica, Europa y Estados Unidos. Límites conocidos: todavía no se
-puede usar un botón del joystick para hablar, y la secuencia de llegadas de los IA aún no se coordina con tus vectores.
+**Beta (0.9.7).** Probado en vuelos IFR largos en Sudamérica, Europa y Estados Unidos, y cada cambio pasa por
+escenarios de tráfico sin el simulador (separación, incursiones en pista, bloqueos). Límites conocidos: la Torre todavía
+no coordina los cruces de pista del piloto, todavía no hay vuelos VFR ni saltos muy cortos, y la opción de hora del
+simulador es experimental.
 
 ## Comentarios y bugs
 
-Bugs, ideas y comentarios en el **[formulario anónimo](https://forms.gle/voKhCbMmKeNZTsLP9)** (sin iniciar sesión),
-también desde la app (Configuración → Acerca de LUAW → Enviar comentarios). Para un bug, pulsa **Diagnóstico → Exportar
-logs (zip)**, sube el zip que queda en tu escritorio (Google Drive, Dropbox o similar) y pega el enlace en el formulario.
+Bugs, ideas y comentarios en el **[formulario](https://tally.so/r/9NQeXE)** (sin cuenta; pide un correo solo para
+responderte). Lo más fácil es desde la app: **Configuración → Acerca de LUAW → Reportar un problema** guarda un zip con tus
+logs en el escritorio (sin tu nombre de usuario de Windows), abre su carpeta y abre el formulario con tu versión y aeropuerto
+ya escritos: arrastra el zip ahí.
 
 ## Apoyar el proyecto
 

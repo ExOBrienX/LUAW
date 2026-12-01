@@ -85,8 +85,15 @@ public sealed partial class SimConnectBridge
                     FlapsRight = p.FlapsPercent / 100,
                     VerticalSpeedFtPerS = p.OnGround || AirborneVelocities ? p.VerticalSpeedFpm / 60 : 0,
                 });
+            // Velocidad de giro en tierra (ADR-196, prueba): sin ella el simulador trataría el cambio de rumbo como un derrape.
+            if (p.OnGround && GroundYawRateSign != 0)
+                sim.SetDataOnSimObject(DefinitionId.YawRate, objectId, SIMCONNECT_DATA_SET_FLAG.DEFAULT,
+                    GroundYawRateSign * p.YawRateDegPerS * Math.PI / 180);
         });
     }
+
+    /// <inheritdoc />
+    public int GroundYawRateSign { get; set; }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
     private struct BodyMotion
@@ -168,6 +175,10 @@ public sealed partial class SimConnectBridge
                  })
             sim.AddToDataDefinition(DefinitionId.BodyMotion, name, unit, SIMCONNECT_DATATYPE.FLOAT64, 0f, SimConnect.SIMCONNECT_UNUSED);
         sim.RegisterDataDefineStruct<BodyMotion>(DefinitionId.BodyMotion);
+        // Aparte de BodyMotion: si el simulador no la aceptara, lo demás sigue igual (SDK 1.8.1: escribible, radianes/s).
+        sim.AddToDataDefinition(DefinitionId.YawRate, "ROTATION VELOCITY BODY Y", "radians per second", SIMCONNECT_DATATYPE.FLOAT64, 0f,
+            SimConnect.SIMCONNECT_UNUSED);
+        sim.RegisterDataDefineStruct<double>(DefinitionId.YawRate);
         sim.MapClientEventToSimEvent(EngineEvent.AutoStart, "ENGINE_AUTO_START");
         sim.MapClientEventToSimEvent(EngineEvent.AutoShutdown, "ENGINE_AUTO_SHUTDOWN");
         for (var i = 1; i <= 4; i++)

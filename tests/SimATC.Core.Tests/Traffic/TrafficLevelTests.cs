@@ -146,6 +146,15 @@ public class TrafficLevelTests
         Airline("CPA", 2, false),
     ]);
 
+    // TEST DATA: unos 5 % de vuelos de carga, como EGLL.
+    private static RouteList FewCargo() => new("TEST", new RouteSource("test", "", 0, ""), true, null,
+    [
+        Airline("EZY", 60, false),
+        Airline("CPA", 4, false),
+        Airline("BCS", 2, false),
+        Airline("FDX", 1, false),
+    ]);
+
     private static AircraftModel Freighter(string type, string airline, double span) =>
         new($"T_{type}_{airline}_Cargo", ModelSource.Fsltl, type, airline, WakeCategory.Medium, 2, span, ["CARGO"], []);
 
@@ -179,6 +188,24 @@ public class TrafficLevelTests
         Assert.All(plan.Where(p => p.Airline is "BCS" or "FDX"),
             p => Assert.Equal(StandCategory.Cargo, StandCensus.CategoryOf(p.Parking)));
         Assert.Contains(plan, p => p.Airline is "BCS" or "FDX");
+    }
+
+    /// <summary>
+    /// ADR-188 (reporte del formulario, EGLL con 4 % de vuelos de carga y ~1 carguero de 120): sin plataformas de carga (LEMD no
+    /// tiene), los cargueros tienen remotos guardados según su parte de los vuelos, y nunca van a puertas de pasajeros.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Without_cargo_ramps_freighters_get_remote_stands(int seed)
+    {
+        var matcher = CargoMatcher();
+        var plan = ParkedFleetPlanner.PlanForLevel(Lemd.Value, FewCargo(), matcher, matcher.TypesFor, TrafficPreset.For(TrafficLevel.High), 6,
+            null, seed);
+        var freighters = plan.Where(p => p.Airline is "BCS" or "FDX").ToList();
+        Assert.True(freighters.Count >= 3, $"{freighters.Count} cargueros de {plan.Count}");
+        Assert.All(freighters, p => Assert.Equal(StandCategory.Remote, StandCensus.CategoryOf(p.Parking)));
+        Assert.All(freighters, p => Assert.False(p.Decor)); // salen como cualquier vuelo
     }
 
     /// <summary>ADR-170 (escenario nuevo de KMIA): las puertas alcanzaban para todos y quedaban 2 cargueros.</summary>
@@ -217,5 +244,39 @@ public class TrafficLevelTests
         var a = Plan(Lemd.Value, TrafficLevel.Average, seed: 1).Select(p => p.ParkingIndex).Order().ToList();
         var b = Plan(Lemd.Value, TrafficLevel.Average, seed: 2).Select(p => p.ParkingIndex).Order().ToList();
         Assert.NotEqual(a, b);
+    }
+
+    /// <summary>
+    /// ADR-193: las aerolíneas que comparten listas de puestos en el escenario son de la misma terminal; una llegada prefiere su
+    /// puesto, después uno de su terminal, después uno sin lista y al final el de otra terminal.
+    /// </summary>
+    [Fact]
+    public void Arrivals_prefer_their_terminal_after_their_own_stands()
+    {
+        Parking P(params string[] airlines) => new(ParkingType.GateHeavy, default, default, 1, new(0, 0), 0, 40, airlines);
+        var airport = Scel.Value with { Parkings = [P("QTR", "KAL", "MAS"), P("KAL", "ELY"), P("BAW"), P()] };
+        var partners = ParkedFleetPlanner.TerminalPartners(airport, "QTR");
+        Assert.Equal(["KAL", "MAS"], partners.Order());
+        var own = ParkedFleetPlanner.AirlinePenalty(P("QTR"), "QTR", partners);
+        var terminal = ParkedFleetPlanner.AirlinePenalty(P("KAL", "ELY"), "QTR", partners);
+        var free = ParkedFleetPlanner.AirlinePenalty(P(), "QTR", partners);
+        var other = ParkedFleetPlanner.AirlinePenalty(P("BAW"), "QTR", partners);
+        Assert.True(own < terminal && terminal < free && free < other, $"{own} {terminal} {free} {other}");
+        Assert.Empty(ParkedFleetPlanner.TerminalPartners(Scel.Value, "LAN")); // sin listas en el escenario: nada cambia
+    }
+
+    /// <summary>ADR-193: en una puerta para los muy grandes (GateExtra) va el A380 de la aerolínea, si lo tiene y cabe.</summary>
+    [Fact]
+    public void A_very_large_gate_gets_the_a380()
+    {
+        var gate = new Parking(ParkingType.GateExtra, ParkingName.Gate, ParkingName.None, 1, Scel.Value.Reference, 0, 42, []);
+        var airport = Scel.Value with { Parkings = [gate] };
+        var matcher = new ModelMatcher([M("A388", "SUP", 79.8), M("B77W", "SUP", 64.8), M("A359", "SUP", 64.8)], []);
+        var routes = new RouteList("TEST", new RouteSource("test", "", 0, ""), true, null, [Airline("SUP", 10, false, "A388", "B77W", "A359")]);
+        for (var seed = 1; seed <= 5; seed++)
+        {
+            var plan = ParkedFleetPlanner.PlanForLevel(airport, routes, matcher, matcher.TypesFor, TrafficPreset.For(TrafficLevel.Custom, 1), 0, null, seed);
+            Assert.Equal("A388", Assert.Single(plan).Type);
+        }
     }
 }

@@ -31,7 +31,7 @@ public sealed partial class SimConnectBridge : ISimBridge
     private enum DefinitionId : uint
     {
         UserAircraft, Airport, EngineCombustion1, EngineCombustion2, EngineCombustion3, EngineCombustion4,
-        InitialPosition, ObjectAltitude, Throttle1, Throttle2, Throttle3, Throttle4, BodyMotion, ObjectPose, UserLoad, Ambient, UserRadios,
+        InitialPosition, ObjectAltitude, Throttle1, Throttle2, Throttle3, Throttle4, BodyMotion, ObjectPose, UserLoad, Ambient, UserRadios, YawRate,
         PushbackYaw, Waypoint,
     }
 
@@ -403,7 +403,7 @@ public sealed partial class SimConnectBridge : ISimBridge
             {
                 AmbientWeatherUpdated?.Invoke(new AmbientWeather(new GeoPoint(a.LatitudeDeg, a.LongitudeDeg), a.OnGround != 0, a.AglFt,
                     GeoMath.NormalizeDeg(a.WindFromTrueDeg), a.WindKt, a.VisibilityM, a.TemperatureC, a.SeaLevelPressureMb,
-                    AmbientWeather.FromMask((int)a.PrecipitationMask), a.MagVarDeg));
+                    AmbientWeather.FromMask((int)a.PrecipitationMask), a.MagVarDeg) { SimUtc = AmbientWeather.FromAbsoluteTime(a.AbsoluteTimeS) });
             }
             catch (Exception ex)
             {

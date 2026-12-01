@@ -65,6 +65,81 @@ public class ArrivalTaxiTests
         Assert.True(maxRate < 25, $"giró a {maxRate:0}°/s");
     }
 
+    /// <summary>ADR-195: al pasar a tierra sigue con la altura con que terminó la carrera, sin salto (el simulador lo asentaba).</summary>
+    [Fact]
+    public void The_ground_agent_keeps_the_altitude_of_the_rollout()
+    {
+        var airport = Scel.Value;
+        var graph = Graph.Value;
+        var l = FlightPlanner.LandingFor(airport, graph, "17L", PerformanceCategory.MediumJet)!;
+        var exit = graph.RunwayEntries[l.ExitEntry];
+        var stand = Enumerable.Range(0, airport.Parkings.Count).First(i => airport.Parkings[i].Type is ParkingType.GateMedium or ParkingType.GateHeavy
+            && graph.FindRoute(exit.EntryNode, graph.ParkingNode(i)) is not null);
+        var a = DepartureAgent.PlanArrival(1, "TST1", airport, graph, exit, stand, l.ExitPoint, l.HeadingDeg, l.ExitSpeedKt,
+            AircraftPerformance.MediumJet, 2)!;
+        var learned = a.AltitudeFt - 6.5; // TEST DATA: la pista real, unos pies más abajo que la elevación de los datos
+        a.ContinueAtAltitude(learned);
+        Assert.Equal(learned, a.Pose(0).AltitudeFt, 3);
+        a.Step(SimClock.TickSeconds);
+        Assert.Equal(learned, a.Pose(1).AltitudeFt, 3);
+    }
+
+    /// <summary>
+    /// ADR-195 (Marco en EGLL: "está derecho y gira de inmediato"): en cada salida de pista de varios aeropuertos reales, el
+    /// avión que termina la carrera a la velocidad de esa salida la toma sin pasar la aceleración lateral de una salida de
+    /// pista: con una calle corta el arco se achicaba sin bajar la velocidad.
+    /// </summary>
+    [Theory]
+    [InlineData("SCEL")]
+    [InlineData("EGKK")]
+    [InlineData("EGCC")]
+    [InlineData("LEMD")]
+    [InlineData("KEWR")]
+    public void Every_runway_exit_is_taken_within_the_lateral_limit_at_its_speed(string icao)
+    {
+        var airport = SimAirports.Load(icao + ".json");
+        var graph = TaxiGraph.Build(airport);
+        var worst = (Accel: 0.0, Where: "");
+        var checkedExits = 0;
+        foreach (var r in airport.Runways)
+        {
+            foreach (var end in new[] { r.Primary, r.Secondary })
+            {
+                var l = FlightPlanner.LandingFor(airport, graph, end.Ident, PerformanceCategory.MediumJet);
+                if (l?.ExitList is not { } exits)
+                    continue;
+                foreach (var x in exits)
+                {
+                    var exit = graph.RunwayEntries[x.EntryIndex];
+                    var stand = Enumerable.Range(0, airport.Parkings.Count).FirstOrDefault(i =>
+                        airport.Parkings[i].Type is ParkingType.GateMedium or ParkingType.GateHeavy
+                        && graph.FindRoute(exit.EntryNode, graph.ParkingNode(i)) is { } route && !graph.HasUTurn(route, exit.RunwayNode), -1); // como BestExit (ADR-171)
+                    if (stand < 0)
+                        continue;
+                    var at = l.WithExit(x);
+                    var a = DepartureAgent.PlanArrival(1, "TST1", airport, graph, exit, stand, at.ExitPoint, at.HeadingDeg, x.SpeedKt,
+                        AircraftPerformance.MediumJet, 2);
+                    if (a is null)
+                        continue;
+                    checkedExits++;
+                    var prev = a.Pose(1).HeadingTrueDeg;
+                    for (var t = 0.0; t < 40 && a.Progress < a.ExitArcEndS; t += SimClock.TickSeconds)
+                    {
+                        a.Step(SimClock.TickSeconds);
+                        var h = a.Pose(1).HeadingTrueDeg;
+                        var lateral = Math.Abs(GeoMath.AngleDiffDeg(prev, h)) * GeoMath.DegToRad / SimClock.TickSeconds * a.SpeedKt * 0.514444;
+                        if (lateral > worst.Accel)
+                            worst = (lateral, $"{end.Ident} calle {exit.TaxiwayName} a {x.SpeedKt:0} kt (v {a.SpeedKt:0}, s {a.Progress:0} de {a.ExitArcEndS:0}, giro {x.AngleDeg:0}°, recta {x.NodeAlongM - x.TurnStartM:0} m)");
+                        prev = h;
+                    }
+                }
+            }
+        }
+        Assert.True(checkedExits > 3, $"solo {checkedExits} salidas");
+        // 1,5 m/s² de diseño, con margen por los arcos de 4 m en polilínea.
+        Assert.True(worst.Accel < 2.2, $"{worst.Where}: {worst.Accel:0.0} m/s² laterales");
+    }
+
     private static readonly Lazy<AirportData> Lebl = new(() =>
         SimAirports.Load("LEBL.json"));
 

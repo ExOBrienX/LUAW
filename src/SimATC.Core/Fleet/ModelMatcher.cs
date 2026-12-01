@@ -61,6 +61,9 @@ public sealed partial class ModelMatcher
 
     public int ModelCount => _all.Count;
 
+    /// <summary>Cuántos modelos hay de esa fuente (FSLTL, AIG), para el reporte de problemas (ADR-189).</summary>
+    public int CountFrom(ModelSource source) => _all.Count(m => m.Source == source);
+
     /// <summary>Motores de un tipo: los de la mayoría de sus modelos; null si no hay ninguno.</summary>
     public int? EnginesOf(string? icaoType)
     {

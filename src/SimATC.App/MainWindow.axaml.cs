@@ -184,9 +184,17 @@ public partial class MainWindow : Window
             DataContext = vm,
             Content = TakeRadar(),
             Icon = Icon,
+            Topmost = vm.RadarAlwaysOnTop,
         };
+        void OnTopChanged(object? s, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(vm.RadarAlwaysOnTop) && _radarWindow is { } w)
+                w.Topmost = vm.RadarAlwaysOnTop;
+        }
+        vm.PropertyChanged += OnTopChanged;
         _radarWindow.Closed += (_, _) =>
         {
+            vm.PropertyChanged -= OnTopChanged;
             _radarWindow.Content = null;
             _radarWindow = null;
             RadarHost.Content = RadarPanelView;

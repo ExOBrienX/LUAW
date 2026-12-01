@@ -73,13 +73,21 @@ public static partial class ParkedFleetPlanner
         var cargoWant = (int)Math.Round(counts.GetValueOrDefault(StandCategory.Cargo) * preset.ShareOf(StandCategory.Cargo));
         var cargoPart = cargo.Count == 0 ? 0 : cargo.Sum(x => x.Weight) / (cargo.Sum(x => x.Weight) + pax.Sum(x => x.Weight));
         var reserved = Math.Min(cargoWant, (int)Math.Round(airlineTarget * Math.Min(CargoReserveMax, cargoPart)));
+        // Sin plataformas de carga (EGLL, EGCC): los cargueros van a remotos guardados para ellos, según su parte de los vuelos y
+        // más tiempo en tierra (ADR-188, reporte del formulario: EGLL con 4 % de vuelos de carga tenía ~1 carguero de 120).
+        var onRemote = cargoShare is > 0 and < CargoHubShare
+            ? Math.Min((int)Math.Round(counts.GetValueOrDefault(StandCategory.Remote) * preset.ShareOf(StandCategory.Remote)),
+                (int)Math.Round(airlineTarget * Math.Min(CargoReserveMax, cargoPart * CargoGroundFactor)))
+            : 0;
         var quota = new Dictionary<StandCategory, int>();
-        var left = airlineTarget - reserved;
+        var left = airlineTarget - reserved - onRemote;
         foreach (var c in AirlineCategories)
         {
             var want = (int)Math.Round(counts.GetValueOrDefault(c) * preset.ShareOf(c));
             if (c == StandCategory.Cargo)
                 left += reserved;
+            if (c == StandCategory.Remote)
+                left += onRemote;
             quota[c] = Math.Min(want, left);
             left -= quota[c];
         }
@@ -89,6 +97,7 @@ public static partial class ParkedFleetPlanner
         var perAirline = new Dictionary<string, int>(StringComparer.Ordinal);
         var cargoModels = matcher.CargoModels();
         var widebody = WidebodyPool(pax, typesForAirline, matcher);
+        var freightersOnRemote = 0;
         var onHeavy = new Dictionary<string, int>(StringComparer.Ordinal);
 
         // Puertas chicas en los datos donde sí cabe un fuselaje ancho (ADR-167): antes que las demás, porque dejan sin usar a
@@ -113,6 +122,42 @@ public static partial class ParkedFleetPlanner
             }
         }
 
+        // Las extranjeras grandes del aeropuerto tienen al menos uno (ADR-193: Emirates, con varios vuelos diarios a Heathrow,
+        // a veces no salía por el sorteo y el tope de 1 de las extranjeras chicas). Las de más vuelos primero, en una puerta.
+        var totalPax = pax.Sum(x => x.Weight);
+        foreach (var (airline, weight) in pax.Where(x => x.Airline.Foreign && totalPax > 0 && x.Weight / totalPax * airlineTarget >= GuaranteedForeignExpected)
+                     .OrderByDescending(x => x.Weight).Take(Math.Max(1, (int)(airlineTarget * GuaranteedForeignMaxShare))))
+        {
+            if (perAirline.ContainsKey(airline.Icao) || placed.Count >= airlineTarget)
+                continue;
+            foreach (var category in new[] { StandCategory.GateHeavy, StandCategory.GateMedium })
+            {
+                if (wideIn.GetValueOrDefault(category) >= quota.GetValueOrDefault(category))
+                    continue;
+                var done = false;
+                foreach (var i in Shuffled(airport, category, rng))
+                {
+                    if (used.Contains(i))
+                        continue;
+                    var p = airport.Parkings[i];
+                    if (PickForStand(p, category, rng, [(airline, weight)], cargo, cargoModels, typesForAirline, matcher, hub, cap, perAirline, placed,
+                            user, false, Order, titles, caps: flightCaps) is not { } pick)
+                        continue;
+                    wideIn[category] = wideIn.GetValueOrDefault(category) + 1;
+                    used.Add(i);
+                    titles.Add(pick.Match.Model.Title);
+                    perAirline[pick.Airline] = perAirline.GetValueOrDefault(pick.Airline) + 1;
+                    if (category == StandCategory.GateHeavy && HalfSpan(matcher, pick.Match.Model) >= WidebodyHalfSpanM)
+                        onHeavy[pick.Airline] = onHeavy.GetValueOrDefault(pick.Airline) + 1;
+                    placed.Add(new ParkedAircraft(pick.Airline, pick.Type, pick.Tail, pick.Match, i, p));
+                    done = true;
+                    break;
+                }
+                if (done)
+                    break;
+            }
+        }
+
         foreach (var category in AirlineCategories)
         {
             var stands = Shuffled(airport, category, rng);
@@ -125,6 +170,7 @@ public static partial class ParkedFleetPlanner
                     continue;
                 var p = airport.Parkings[i];
                 var freighter = category == StandCategory.Cargo
+                    || category == StandCategory.Remote && freightersOnRemote < onRemote
                     || (category == StandCategory.Remote || cargoShare >= CargoHubShare) && rng.NextDouble() < cargoShare;
                 // Puerta grande: primero una aerolínea de fuselaje ancho que no haya llenado su parte; si no, como siempre.
                 var pick = category == StandCategory.GateHeavy && !freighter
@@ -140,6 +186,8 @@ public static partial class ParkedFleetPlanner
                 titles.Add(pick.Match.Model.Title);
                 perAirline[pick.Airline] = perAirline.GetValueOrDefault(pick.Airline) + 1;
                 placed.Add(new ParkedAircraft(pick.Airline, pick.Type, pick.Tail, pick.Match, i, p) { Decor = category == StandCategory.Remote && !freighter });
+                if (category == StandCategory.Remote && freighter)
+                    freightersOnRemote++;
                 filled++;
             }
         }
@@ -246,6 +294,24 @@ public static partial class ParkedFleetPlanner
 
     /// <summary>Parte máxima de los estacionados que se guarda para la carga.</summary>
     public const double CargoReserveMax = 0.2;
+
+    /// <summary>
+    /// Un carguero pasa más tiempo en tierra que uno de pasajeros (descarga y espera de la carga de vuelta): con la misma parte
+    /// de los vuelos ocupa más puestos (ADR-188). APROXIMADO.
+    /// </summary>
+    public const double CargoGroundFactor = 2;
+
+    /// <summary>Media envergadura (m) desde la que un avión va primero a las puertas "GateExtra": A380 (40 m) y 747-8 (34 m).</summary>
+    public const double VeryLargeHalfSpanM = 34;
+
+    /// <summary>
+    /// Una extranjera que por su parte de los vuelos tendría al menos esto en promedio, tiene al menos un estacionado (ADR-193;
+    /// con 0,5 % de los vuelos sin más, en SCEL LATAM bajaba de 13,7 a 9,1). APROXIMADO.
+    /// </summary>
+    public const double GuaranteedForeignExpected = 0.75;
+
+    /// <summary>Como mucho esta parte de los estacionados va a extranjeras con lugar asegurado.</summary>
+    public const double GuaranteedForeignMaxShare = 0.1;
 
     /// <summary>Lo que pesa en las puertas grandes un destino de medio alcance frente a uno lejano (ADR-170).</summary>
     public const double MidLegWeight = 0.25;
@@ -428,9 +494,13 @@ public static partial class ParkedFleetPlanner
             }
             if (options.Count == 0)
                 continue;
-            var pick = category == StandCategory.GateHeavy && options.FirstOrDefault(o => HalfSpan(matcher, o.Model) >= WidebodyHalfSpanM) is { } wide
-                ? wide
-                : options[0];
+            // Puerta para los muy grandes (GateExtra del escenario): primero un A380 o 747 si la aerolínea lo tiene y cabe (ADR-193:
+            // en EGLL nunca salía un A380, el modelo se sorteaba entre todos los tipos).
+            var veryLarge = p.Type == ParkingType.GateExtra ? options.Where(o => HalfSpan(matcher, o.Model) >= VeryLargeHalfSpanM).ToList() : [];
+            var pick = veryLarge.Count > 0 ? veryLarge[rng.Next(veryLarge.Count)]
+                : category == StandCategory.GateHeavy && options.FirstOrDefault(o => HalfSpan(matcher, o.Model) >= WidebodyHalfSpanM) is { } wide
+                    ? wide
+                    : options[0];
             return new Pick(airline, pick.Model.IcaoType.Length > 0 ? pick.Model.IcaoType : types[0], tail, pick);
         }
         return null;

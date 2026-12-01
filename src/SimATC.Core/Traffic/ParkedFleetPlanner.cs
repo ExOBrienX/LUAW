@@ -65,11 +65,32 @@ public static partial class ParkedFleetPlanner
         or ParkingType.RampCargo or ParkingType.RampMilCargo;
 
     /// <summary>
-    /// Castigo por la aerolínea (m de puntaje): ninguno en un puesto suyo, más en uno que los datos dan a otras que en uno sin
-    /// lista (ADR-170).
+    /// Castigo por la aerolínea (m de puntaje): ninguno en un puesto suyo; poco en uno de su terminal (<paramref name="partners"/>,
+    /// ADR-193); más en uno sin lista; y más todavía en uno que los datos dan a otras aerolíneas (ADR-170).
     /// </summary>
-    public static double AirlinePenalty(Parking p, string? airline) =>
-        p.Airlines.Count == 0 ? 50 : airline is not null && p.Airlines.Contains(airline, StringComparer.OrdinalIgnoreCase) ? 0 : 80;
+    public static double AirlinePenalty(Parking p, string? airline, IReadOnlySet<string>? partners = null) =>
+        p.Airlines.Count == 0 ? 50
+        : airline is not null && p.Airlines.Contains(airline, StringComparer.OrdinalIgnoreCase) ? 0
+        : partners is { Count: > 0 } && p.Airlines.Any(partners.Contains) ? 25
+        : 80;
+
+    /// <summary>
+    /// Las aerolíneas de la misma terminal que <paramref name="airline"/> (ADR-193): las que comparten alguna lista de puestos con ella
+    /// en los datos del escenario (en EGLL, Qatar con Korean, Malaysia y El Al en la T4). Vacío si el escenario no trae listas.
+    /// </summary>
+    public static HashSet<string> TerminalPartners(AirportData airport, string? airline)
+    {
+        var partners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (airline is null)
+            return partners;
+        foreach (var p in airport.Parkings)
+        {
+            if (p.Airlines.Contains(airline, StringComparer.OrdinalIgnoreCase))
+                partners.UnionWith(p.Airlines);
+        }
+        partners.Remove(airline);
+        return partners;
+    }
 
     /// <summary>¿Puerta de pasajeros?</summary>
     public static bool Gate(Parking p) => p.Type is ParkingType.GateSmall or ParkingType.GateMedium or ParkingType.GateHeavy or ParkingType.GateExtra;
@@ -84,7 +105,8 @@ public static partial class ParkedFleetPlanner
     /// </summary>
     public static int PilotStand(AirportData airport, string? airline, double wingspanM, Func<int, bool> busy, Random rng)
     {
-        // Una puerta; si no queda ninguna, un puesto remoto (ADR-089).
+        // Una puerta (la suya, después de su terminal, ADR-193); si no queda ninguna, un puesto remoto (ADR-089).
+        var partners = TerminalPartners(airport, airline);
         for (var pass = 0; pass < 2; pass++)
         {
             var best = -1;
@@ -95,7 +117,7 @@ public static partial class ParkedFleetPlanner
                 var ok = pass == 0 ? Gate(p) && Fits(p, wingspanM / 2) : RemoteStand(p) && Fits(p, wingspanM / 2, RemoteToleranceM);
                 if (!ok || busy(i))
                     continue;
-                var score = AirlinePenalty(p, airline) + Math.Abs(p.RadiusM - wingspanM / 2) + rng.NextDouble() * 10;
+                var score = AirlinePenalty(p, airline, partners) + Math.Abs(p.RadiusM - wingspanM / 2) + rng.NextDouble() * 10;
                 if (score < bestScore)
                 {
                     bestScore = score;

@@ -425,6 +425,182 @@ public class AirborneAgentTests
     }
 
     /// <summary>
+    /// ADR-187 (reporte del formulario, EGLL 27R): una llegada en final que se libera porque su aeropuerto deja de ser el
+    /// activo termina el aterrizaje y queda en la pista; antes, a 3 NM se daba por terminada y subía a 3000 ft ("touch and go").
+    /// </summary>
+    [Fact]
+    public void A_released_arrival_on_final_lands_instead_of_climbing_away()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        var a = new AirborneAgent("LAN301", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, 180, 420, 0, 35_000, l17L) { ControlledArrival = true, StandIndex = 4 };
+        for (var t = 0.0; t < 3 * 3600 && a.RemainingNm > 6; t += 0.1)
+            a.Step(0.1);
+        Assert.Equal(FlightPhase.Final, a.Phase);
+        a.Release();
+        Assert.True(a.LandsWithoutAtc);
+        var lowest = a.AltitudeFt;
+        var climbedAfterLow = 0.0;
+        for (var t = 0.0; t < 900 && a.Phase != FlightPhase.Finished; t += 0.1)
+        {
+            a.Step(0.1);
+            lowest = Math.Min(lowest, a.AltitudeFt);
+            climbedAfterLow = Math.Max(climbedAfterLow, a.AltitudeFt - lowest);
+        }
+        Assert.Equal(FlightPhase.Finished, a.Phase);
+        Assert.True(climbedAfterLow < 50, $"subió {climbedAfterLow:0} ft después de bajar");
+        // Detenida en la salida: no se mueve más.
+        var at = a.Position;
+        for (var t = 0.0; t < 60; t += 0.1)
+            a.Step(0.1);
+        Assert.True(GeoMath.DistanceM(at, a.Position) < 1);
+    }
+
+    /// <summary>
+    /// ADR-187: un vuelo que nunca fue controlado (su destino no es el aeropuerto activo: el piloto en otro aeropuerto de Londres)
+    /// también aterriza en su pista en vez de subir recto a 3000 ft a 3 NM del final.
+    /// </summary>
+    [Fact]
+    public void A_flight_to_another_airport_lands_there_instead_of_climbing_away()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        var a = new AirborneAgent("LAN302", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, 180, 420, 0, 35_000, l17L);
+        Assert.False(a.ControlledArrival);
+        a.LandWithoutAtc();
+        var lowest = a.AltitudeFt;
+        var climbed = 0.0;
+        for (var t = 0.0; t < 3 * 3600 && a.Phase != FlightPhase.Finished; t += 0.1)
+        {
+            a.Step(0.1);
+            lowest = Math.Min(lowest, a.AltitudeFt);
+            if (a.RemainingNm < 5)
+                climbed = Math.Max(climbed, a.AltitudeFt - lowest);
+        }
+        Assert.Equal(FlightPhase.Finished, a.Phase);
+        Assert.True(climbed < 50, $"subió {climbed:0} ft cerca de la pista");
+        Assert.True(a.AltitudeFt < l17L.ElevationFt + 200, $"terminó a {a.AltitudeFt:0} ft");
+    }
+
+    /// <summary>
+    /// ADR-187 (idea de Marco): con el piloto mirando a 5 NM de la pista, un vuelo a otro aeropuerto (no el activo) aterriza y
+    /// desaparece al tomar la salida, aunque esté a la vista; ya no sube a 3000 ft ni se acumula detenido en la salida.
+    /// </summary>
+    [Fact]
+    public void A_flight_to_another_airport_lands_and_vanishes_at_the_exit_even_in_view()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        var near = GeoMath.Destination(l17L.Threshold, 90, 5 * UnitConversions.MetersPerNauticalMile);
+        var bridge = new Core.Simulation.FakeSimBridge(new Core.Simulation.UserAircraftState(near, 1500, 1500, 0, 0, 0, 0, true, 0, 2000));
+        bridge.Start();
+        var engine = new TrafficEngine(bridge, _ => { }) { ActiveAirportIcao = "SCIE" };
+        var f = new AirborneAgent("LAN303", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, 180, 420, 0, 35_000, l17L);
+        engine.AddFlight(f);
+        var finished = false;
+        engine.FlightFinished += _ => finished = true;
+        var lowest = double.MaxValue;
+        var climbed = 0.0;
+        for (var t = 0.0; t < 3 * 3600 && !finished; t += 0.5)
+        {
+            engine.OnFrame(new Core.Simulation.FrameInfo(0.5, 1, false));
+            lowest = Math.Min(lowest, f.AltitudeFt);
+            if (f.RemainingNm < 5)
+                climbed = Math.Max(climbed, f.AltitudeFt - lowest);
+        }
+        Assert.True(finished, $"sigue en {f.Phase} a {f.AltitudeFt:0} ft");
+        Assert.True(f.LandsWithoutAtc);
+        Assert.True(climbed < 50, $"subió {climbed:0} ft cerca de la pista");
+        Assert.DoesNotContain(f, engine.AirborneNow());
+    }
+
+    /// <summary>
+    /// ADR-190 (EGLL 27R: motores y al aire sin una línea en el log): el motor y al aire que decide el avión deja su causa con la
+    /// altura de las ruedas, dónde estaba y la elevación de la pista que usó.
+    /// </summary>
+    [Fact]
+    public void A_go_around_on_its_own_leaves_its_cause()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var start = GeoMath.Destination(l17L.Threshold, l17L.HeadingDeg + 180, 6 * UnitConversions.MetersPerNauticalMile);
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, start, l17L.HeadingDeg);
+        var a = new AirborneAgent("LAN305", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, start,
+            l17L.ElevationFt + 2000, l17L.HeadingDeg, 250, 0, 12_000, l17L) { ControlledArrival = true, LandingCleared = true };
+        for (var t = 0.0; t < 900 && a.RemainingNm > 1; t += 0.1)
+            a.Step(0.1);
+        Assert.Equal(FlightPhase.Final, a.Phase);
+        a.LearnedRunwayFt = l17L.ElevationFt - 40; // el simulador midió la pista más abajo que los datos
+        a.GoAroundSelf("aterrizaje largo");
+        var log = a.TakeGoAroundLog();
+        Assert.True(log is not null, $"{a.Phase}, {a.AltitudeFt:0} ft, {a.RemainingNm:0.0} NM, motor y al aire {a.GoArounds} ({a.LastGoAroundReason})");
+        Assert.Contains("ruedas a", log);
+        Assert.Contains("17L", log);
+        Assert.Contains($"simulador {l17L.ElevationFt - 40:0}", log);
+        Assert.Contains("aterrizaje largo", log);
+        Assert.Null(a.TakeGoAroundLog()); // una sola vez
+    }
+
+    /// <summary>
+    /// ADR-191 (EGLL 27R: 15 motores y al aire por aterrizaje largo, todos con las ruedas a 1–4 ft a ~720 m del umbral): si el
+    /// simulador sigue diciendo que está a pocos pies del suelo durante la enderezada, el avión igual aterriza.
+    /// </summary>
+    [Fact]
+    public void A_flare_over_a_sloped_runway_still_touches_down()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var start = GeoMath.Destination(l17L.Threshold, l17L.HeadingDeg + 180, 6 * UnitConversions.MetersPerNauticalMile);
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, start, l17L.HeadingDeg);
+        var a = new AirborneAgent("LAN306", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, start,
+            l17L.ElevationFt + 2000, l17L.HeadingDeg, 180, 0, 12_000, l17L) { ControlledArrival = true, LandingCleared = true };
+        for (var t = 0.0; t < 900 && a.Phase is not (FlightPhase.Rollout or FlightPhase.Landed or FlightPhase.GoAround); t += 0.1)
+        {
+            a.Step(0.1);
+            // El simulador: siempre 3 ft sobre el suelo en la enderezada (pista con pendiente, la muestra persigue al avión).
+            if (a.Phase == FlightPhase.Flare)
+                a.OnAltitudeSample(a.AltitudeFt, 3 + 12);
+        }
+        Assert.True(a.Phase is FlightPhase.Rollout or FlightPhase.Landed, $"{a.Phase}: {a.LastGoAroundReason}");
+    }
+
+    /// <summary>ADR-193: un vuelo a otro aeropuerto que no puede aterrizar bien (muy alto) termina, no da vueltas.</summary>
+    [Fact]
+    public void A_flight_to_another_airport_that_cannot_land_finishes_instead_of_going_around()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        var a = new AirborneAgent("LAN307", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, 180, 420, 0, 35_000, l17L);
+        a.LandWithoutAtc();
+        a.GoAroundSelf("no estabilizado");
+        Assert.Equal(FlightPhase.Finished, a.Phase);
+        Assert.Equal(0, a.GoArounds);
+    }
+
+    /// <summary>ADR-187: la regla de retiro. A la vista, un vuelo terminado sigue (no desaparece), salvo el que aterrizó en otro aeropuerto.</summary>
+    [Fact]
+    public void A_landed_flight_to_another_airport_is_removed_even_in_view()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        AirborneAgent Make(bool landsThere)
+        {
+            var f = new AirborneAgent("LAN304", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+                25_000, 180, 420, 0, 35_000, l17L) { ObjectId = 7 }; // inyectado
+            if (landsThere)
+                f.LandWithoutAtc();
+            f.MarkFinished();
+            return f;
+        }
+        var inView = 5 * UnitConversions.MetersPerNauticalMile;
+        Assert.False(TrafficEngine.RemoveWhenFinished(Make(landsThere: false), inView)); // como antes: no desaparece a la vista
+        Assert.True(TrafficEngine.RemoveWhenFinished(Make(landsThere: true), inView));
+        Assert.True(TrafficEngine.RemoveWhenFinished(Make(landsThere: false), 30 * UnitConversions.MetersPerNauticalMile));
+    }
+
+    /// <summary>
     /// ADR-089 (pedido de Marco): con el piloto en ruta en la frecuencia del Centro, un IA en crucero cerca hace su primer
     /// contacto ahí y el Centro le responde, como en el ATC del simulador; en el descenso, el Centro lo autoriza.
     /// </summary>

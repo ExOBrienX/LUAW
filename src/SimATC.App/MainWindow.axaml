@@ -10,6 +10,7 @@
         xmlns:atc="using:SimATC.Core.Atc"
         xmlns:sys="using:System"
         xmlns:comms="using:SimATC.Core.Comms"
+        xmlns:core="using:SimATC.Core"
         mc:Ignorable="d" d:DesignWidth="1400" d:DesignHeight="850"
         x:Class="SimATC.App.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -875,13 +876,13 @@
                                                 <Slider Minimum="10" Maximum="300" Value="{Binding MicGainPercent}" Width="220" />
                                                 <TextBlock Text="{Binding MicGainText}" Classes="mono" VerticalAlignment="Center" Width="52" />
                                             </StackPanel>
-                                            <TextBlock Grid.Row="4" Text="{app:T 'Tecla para hablar'}" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Row="4" Text="{app:T 'Tecla o botón para hablar'}" VerticalAlignment="Center" />
                                             <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                                 <Border Classes="chip" MinWidth="150">
                                                     <TextBlock Text="{Binding PttKeyText}" Foreground="{StaticResource Freq}" FontWeight="SemiBold" />
                                                 </Border>
                                                 <Button Content="{app:T 'Elegir…'}" Command="{Binding ChoosePttKeyCommand}"
-                                                        ToolTip.Tip="{app:T 'Después de hacer clic, presiona la tecla que quieras usar (funciona con el simulador en primer plano)'}" />
+                                                        ToolTip.Tip="{app:T 'Después de hacer clic, presiona la tecla o el botón del mando que quieras usar: joystick, HOTAS o mando de consola (funciona con el simulador en primer plano)'}" />
                                                 <Button Content="{app:T 'Quitar'}" Command="{Binding ClearPttKeyCommand}" IsVisible="{Binding HasPttKey}" />
                                             </StackPanel>
                                         </Grid>
@@ -900,7 +901,7 @@
                                             <TextBlock TextWrapping="Wrap" Text="{app:T 'Mostrar en el campo de texto lo que voy diciendo, mientras hablo (usa algo de CPU mientras el micrófono está abierto)'}" />
                                         </CheckBox>
                                         <TextBlock Classes="label" TextWrapping="Wrap"
-                                                   Text="{app:T 'La tecla funciona siempre, también con el automático activado. Si dices otro número que el de la instrucción, se envía lo que dijiste y el ATC te corrige. El botón del joystick todavía no se puede usar.'}" />
+                                                   Text="{app:T 'La tecla o el botón funciona siempre, también con el automático activado. Si dices otro número que el de la instrucción, se envía lo que dijiste y el ATC te corrige.'}" />
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -964,6 +965,11 @@
                                     </Border>
                                     <TextBlock Classes="label" TextWrapping="Wrap"
                                                Text="{app:T 'Cómo funciona: los puestos se eligen al azar y cada avión va donde cabe (fuselaje ancho en puertas grandes, carga en plataformas de carga). Los de plataformas remotas y de aviación general son decoración: nunca salen. Siempre quedan puestos libres para las llegadas de la próxima hora; si escasean, la próxima salida se adelanta (rotación). El nivel se aplica al llenar el aeropuerto: usa «Rellenar ahora» en Tráfico para verlo al momento.'}" />
+                                    <CheckBox IsChecked="{Binding SimTimeExperimental}">
+                                        <TextBlock TextWrapping="Wrap" Text="{app:T 'Usar la hora del simulador (experimental)'}" />
+                                    </CheckBox>
+                                    <TextBlock Classes="label" TextWrapping="Wrap"
+                                               Text="{app:T 'Apagado (recomendado): el tráfico sigue la hora real UTC de tu PC. Encendido: sigue la hora del simulador y se acelera con el simrate; si cambias la hora en el simulador, los horarios se corren. Desde ×4 el ATC no habla (solo texto) y en el chat solo se ve lo que te dice a ti. Puede tener fallos.'}" />
                                     <Expander Header="{app:T 'Avanzado (rendimiento)'}" HorizontalAlignment="Stretch">
                                         <StackPanel Spacing="10">
                                             <TextBlock Classes="label" TextWrapping="Wrap"
@@ -993,6 +999,7 @@
                                         <NumericUpDown Grid.Column="1" Value="{Binding RadarFps}" Minimum="5" Maximum="60" Increment="5" FormatString="0" Width="140" />
                                     </Grid>
                                     <CheckBox Content="{app:T 'Panel compacto siempre encima'}" IsChecked="{Binding CompactAlwaysOnTop}" />
+                                    <CheckBox Content="{app:T 'Radar en ventana siempre encima'}" IsChecked="{Binding RadarAlwaysOnTop}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1057,13 +1064,13 @@
                                 <TextBlock Classes="label" TextWrapping="Wrap"
                                            Text="{app:T 'Proyecto independiente: no está afiliado a Microsoft, Asobo, VATSIM, Navigraph (SimBrief), FSLTL ni AIG, ni cuenta con su respaldo.'}" />
                                 <TextBlock Classes="label" TextWrapping="Wrap"
-                                           Text="{app:T 'Créditos: interfaz con Avalonia; voces con Piper y Kokoro; micrófono con Whisper; límites de FIR del VATSpy Data Project (CC BY-SA 4.0); telefonías y destinos de Wikipedia (CC BY-SA 4.0) y OpenFlights (ODbL); rutas de standing-data (CC0); mapa de Natural Earth. Pistas, procedimientos y navegación salen del simulador.'}" />
+                                           Text="{app:T 'Créditos: interfaz con Avalonia; voces con Piper y Kokoro; micrófono con Whisper; límites de FIR del VATSpy Data Project (CC BY-SA 4.0); telefonías y destinos de Wikipedia (CC BY-SA 4.0) y OpenFlights (ODbL); rutas de standing-data (CC0); aerolíneas que ya no vuelan de Wikidata (CC0) y la FAA; mapa de Natural Earth. Pistas, procedimientos y navegación salen del simulador.'}" />
                                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
                                     <Button Content="{app:T 'Licencias y créditos'}" Command="{Binding OpenNoticesCommand}" />
                                     <Button Content="{app:T 'Textos de licencia'}" Command="{Binding OpenLicenseFolderCommand}" />
                                     <Button Content="{app:T 'Código fuente'}" Command="{Binding OpenSourceCommand}" />
-                                    <Button Content="{app:T 'Enviar comentarios o un bug'}" Command="{Binding OpenFeedbackCommand}"
-                                            ToolTip.Tip="{app:T 'Formulario anónimo, sin iniciar sesión. Para un bug, adjunta el enlace a tus logs (Diagnóstico → Abrir carpeta de datos → logs).'}" />
+                                    <Button Content="{app:T 'Reportar un problema'}" Command="{Binding ReportProblemCommand}"
+                                            ToolTip.Tip="{app:T 'Arma el zip de logs y abre el formulario (bug, idea o comentario). Te pide un correo para poder responderte; no hace falta cuenta.'}" />
                                 </StackPanel>
                                 <TextBlock Classes="label" TextWrapping="Wrap" Margin="0,6,0,0"
                                            Text="{app:T 'LUAW es gratis y lo seguirá siendo. Si te gusta, puedes apoyar su desarrollo con una donación voluntaria.'}" />
@@ -1271,8 +1278,8 @@
                                 <Button Content="{app:T 'Abrir carpeta de datos'}" Command="{Binding OpenDataFolderCommand}" Margin="0,0,6,6" />
                                 <Button Content="{app:T 'Exportar logs (zip)'}" Command="{Binding ExportLogsCommand}" Margin="0,0,6,6"
                                         ToolTip.Tip="{app:T 'Arma un zip con los logs recientes en el escritorio, para adjuntarlo a un reporte (súbelo a Google Drive o similar y pega el enlace en el formulario).'}" />
-                                <Button Content="{app:T 'Reportar un problema'}" Command="{Binding OpenFeedbackCommand}" Margin="0,0,6,6"
-                                        ToolTip.Tip="{app:T 'Formulario anónimo, sin iniciar sesión. Para un bug, adjunta el enlace a tus logs (Diagnóstico → Abrir carpeta de datos → logs).'}" />
+                                <Button Content="{app:T 'Reportar un problema'}" Command="{Binding ReportProblemCommand}" Margin="0,0,6,6"
+                                        ToolTip.Tip="{app:T 'Arma el zip de logs y abre el formulario (bug, idea o comentario). Te pide un correo para poder responderte; no hace falta cuenta.'}" />
                             </WrapPanel>
                             <WrapPanel>
                                 <TextBlock Text="{app:T 'Ruta de rodaje de prueba (hasta la pista elegida en Tráfico):'}"
@@ -1375,11 +1382,34 @@
         </Border>
         <!-- Aviso modal (confirmar algo que no se puede deshacer, o algo que hay que saber sí o sí). Esc o el botón secundario lo cierran. -->
         <Border Grid.RowSpan="3" Grid.ColumnSpan="2" Classes="scrim" Background="#B3000000" ZIndex="110" IsVisible="{Binding HasNotice}">
-            <Border Classes="card" Width="470" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,20"
+            <Border Classes="card" Width="{Binding NoticeWidth}" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24,20"
                     BorderBrush="{StaticResource LineStrong}" BoxShadow="0 12 40 0 #80000000">
                 <StackPanel Spacing="12">
                     <TextBlock Classes="h2" FontSize="17" Text="{Binding Notice.Title, FallbackValue=''}" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Notice.Text, FallbackValue=''}" TextWrapping="Wrap" Foreground="{StaticResource TextBody}" LineHeight="20" />
+                    <!-- Qué trae la versión nueva (ADR-192): las notas del Release, con sus secciones. -->
+                    <Border IsVisible="{Binding Notice.HasDetails, FallbackValue=False}" Background="{StaticResource BgDeep}"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                        <ScrollViewer MaxHeight="340" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl ItemsSource="{Binding Notice.Details, FallbackValue={x:Null}}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="core:ReleaseNoteLine">
+                                        <Panel>
+                                            <TextBlock IsVisible="{Binding IsHeader}" Text="{Binding Text}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{StaticResource Accent}" Margin="0,10,0,4" TextWrapping="Wrap" />
+                                            <Grid IsVisible="{Binding IsBullet}" ColumnDefinitions="14,*" Margin="0,0,0,5">
+                                                <TextBlock Text="•" Foreground="{StaticResource TextDim}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Text}" TextWrapping="Wrap" Foreground="{StaticResource TextBody}"
+                                                           FontSize="12.5" LineHeight="18" />
+                                            </Grid>
+                                            <TextBlock IsVisible="{Binding IsText}" Text="{Binding Text}" TextWrapping="Wrap" Foreground="{StaticResource TextDim}"
+                                                       FontSize="12.5" LineHeight="18" Margin="0,0,0,5" />
+                                        </Panel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
                         <Button Content="{Binding Notice.Secondary, FallbackValue=''}" Command="{Binding NoticeSecondaryCommand}" MinWidth="96"
                                 HorizontalContentAlignment="Center" IsCancel="True" IsVisible="{Binding Notice.HasSecondary, FallbackValue=False}" />

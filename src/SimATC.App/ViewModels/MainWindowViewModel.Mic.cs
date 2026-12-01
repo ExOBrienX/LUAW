@@ -154,15 +154,27 @@ public sealed partial class MainWindowViewModel
         set => Change(_settings with { MicLivePreview = value }, nameof(MicLivePreview));
     }
 
-    public string PttKeyText => _capturingKey ? Tr.T("Presiona la tecla que quieras usar…") : PttKey.Name(_settings.MicPttKey);
+    public string PttKeyText => _capturingKey ? Tr.T("Presiona la tecla o el botón del mando que quieras usar…") : PttName;
 
-    public bool HasPttKey => _settings.MicPttKey > 0;
+    /// <summary>La tecla o el botón del mando para hablar, como se muestra.</summary>
+    private string PttName => _settings.MicPttPadButton > 0 && _settings.MicPttPad.Length > 0
+        ? PttPad.Label(_settings.MicPttPad, _settings.MicPttPadButton)
+        : PttKey.Name(_settings.MicPttKey);
 
-    /// <summary>"Elegir tecla": la próxima tecla que se apriete (en cualquier ventana) queda como tecla para hablar.</summary>
+    public bool HasPttKey => _settings.MicPttKey > 0 || _settings.MicPttPadButton > 0;
+
+    /// <summary>Botones ya apretados al empezar a elegir (no cuentan: ADR-198).</summary>
+    private Dictionary<int, ulong> _padBaseline = [];
+
+    /// <summary>
+    /// "Elegir…": la próxima tecla (en cualquier ventana) o el próximo botón de un mando (joystick, HOTAS, DualSense…) queda
+    /// para hablar (ADR-198).
+    /// </summary>
     [RelayCommand]
     private void ChoosePttKey()
     {
         _capturingKey = true;
+        _padBaseline = PttPad.Snapshot();
         OnPropertyChanged(nameof(PttKeyText));
         UpdateMicTimer();
     }
@@ -171,7 +183,7 @@ public sealed partial class MainWindowViewModel
     private void ClearPttKey()
     {
         _capturingKey = false;
-        Change(_settings with { MicPttKey = 0 }, nameof(PttKeyText), nameof(HasPttKey));
+        Change(_settings with { MicPttKey = 0, MicPttPad = "", MicPttPadButton = 0 }, nameof(PttKeyText), nameof(HasPttKey));
     }
 
     /// <summary>Nivel del micrófono para la barra (0 a 100, la misma escala que el umbral).</summary>
@@ -286,12 +298,19 @@ public sealed partial class MainWindowViewModel
     {
         if (_capturingKey)
         {
-            if (PttKey.FirstPressed() is > 0 and var vk)
+            // Una tecla o un botón de mando: queda solo lo último elegido.
+            AppSettings? chosen = PttKey.FirstPressed() is > 0 and var vk
+                ? _settings with { MicPttKey = vk, MicPttPad = "", MicPttPadButton = 0 }
+                : PttPad.FirstNewPress(_padBaseline) is { } pad
+                    ? _settings with { MicPttKey = 0, MicPttPad = pad.Key, MicPttPadButton = pad.Button }
+                    : null;
+            if (chosen is not null)
             {
                 _capturingKey = false;
                 _pttDown = true; // esa pulsación no cuenta como "hablar"
-                Change(_settings with { MicPttKey = vk }, nameof(PttKeyText), nameof(HasPttKey));
+                Change(chosen, nameof(PttKeyText), nameof(HasPttKey));
                 OnPropertyChanged(nameof(PttKeyText));
+                Log(Tr.F("Para hablar: {0}.", PttName));
                 UpdateMicTimer();
             }
             return;
@@ -316,7 +335,7 @@ public sealed partial class MainWindowViewModel
         if (!_settings.MicEnabled || _testingMic)
             return;
         var now = Environment.TickCount64;
-        var down = PttKey.IsDown(_settings.MicPttKey);
+        var down = PttKey.IsDown(_settings.MicPttKey) || PttPad.IsDown(_settings.MicPttPad, _settings.MicPttPadButton);
         var canListen = SttInstalled && !_transcribing;
 
         // Tecla para hablar: graba mientras está apretada.
@@ -395,7 +414,7 @@ public sealed partial class MainWindowViewModel
         Comms.MicListening = true;
         Comms.MicState = auto
             ? Tr.T("Micrófono abierto: colaciona ahora (se cierra solo al terminar)")
-            : Tr.F("Micrófono abierto: habla y suelta {0}", PttKey.Name(_settings.MicPttKey));
+            : Tr.F("Micrófono abierto: habla y suelta {0}", PttName);
     }
 
     private void CancelListening()

@@ -153,6 +153,8 @@ public sealed class FakeSimBridge : ISimBridge
 
     public bool AirborneVelocities { get; set; }
 
+    public int GroundYawRateSign { get; set; }
+
     public AircraftLoadRequest? LastLoad { get; private set; }
 
     public Task<string> ApplyLoadAsync(AircraftLoadRequest request, CancellationToken ct)

@@ -10,6 +10,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- TEST DATA: notas de una versión para la captura del aviso (ADR-192). -->
+    <None Include="release-notes-sample.txt" Link="data/release-notes-sample.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SimATC.App\SimATC.App.csproj" />
   </ItemGroup>
 </Project>

@@ -965,13 +965,42 @@ public sealed class DepartureAgent
         var pitch = _prevPitch + (_pitch - _prevPitch) * alpha;
         // Marcha atrás la velocidad longitudinal es negativa: las ruedas ruedan hacia atrás.
         var longitudinal = Phase == DeparturePhase.Pushback ? -_speedKt : _speedKt;
+        // Velocidad de giro del último tick (ADR-196): el puente la escribe solo si se lo piden.
+        var yawRate = GeoMath.AngleDiffDeg(_prevHeading, _heading) / SimClock.TickSeconds;
         return new AircraftPose(_projection.ToGeo(new LocalPoint(e, n)), alt, heading, pitch, 0, !_airborne, _speedKt,
-            longitudinal, _gearDown, _flapsPercent, _airborne ? _verticalSpeedFpm : 0);
+            longitudinal, _gearDown, _flapsPercent, _airborne ? _verticalSpeedFpm : 0, yawRate);
     }
+
+    /// <summary>Altura escrita en el simulador (pies).</summary>
+    public double AltitudeFt => _alt;
+
+    /// <summary>
+    /// La llegada sigue con la altura con que terminó la carrera (la aprendida del simulador), no con la elevación de los
+    /// datos: un salto de unos pies al pasar a tierra hacía que el simulador asentara el avión ("se inclina por un segundo",
+    /// ADR-195). Las muestras siguientes la corrigen como siempre.
+    /// </summary>
+    public void ContinueAtAltitude(double altitudeFt)
+    {
+        if (double.IsNaN(altitudeFt) || _airborne)
+            return;
+        _groundRefFt = altitudeFt;
+        _alt = _prevAlt = altitudeFt;
+    }
+
+    /// <summary>Distancia de la ruta de una llegada donde termina el viraje de salida de pista (−1 si no es llegada).</summary>
+    internal double ExitArcEndS { get; set; } = -1;
+
+    /// <summary>Distancia recorrida en la ruta actual (m).</summary>
+    internal double Progress => _ground.Progress;
 
     private void StepGround(Polyline path, double maxSpeedKt, double dt, double stopAt)
     {
-        _ground.Step(path, dt, _perf.Ground, maxSpeedKt, stopAt);
+        // En el viraje de salida, la aceleración lateral de una salida de pista (la misma con que se calculó la velocidad
+        // al llegar), no la de las curvas de rodaje: con esa frenaba de golpe ya girando (ADR-195).
+        var limits = Inbound && ReferenceEquals(path, _taxi) && _ground.Progress < ExitArcEndS
+            ? _perf.Ground with { LateralAccelMs2 = Flight.FlightPlanner.ExitLateralAccelMs2 }
+            : _perf.Ground;
+        _ground.Step(path, dt, limits, maxSpeedKt, stopAt);
         _pos = _ground.Position;
         _heading = _ground.HeadingDeg;
         _speedKt = _ground.SpeedKt;
@@ -1111,12 +1140,20 @@ public sealed class DepartureAgent
         if (route is null || route.Nodes.Count < 2)
             return null;
         var from = graph.Projection.ToLocal(start);
-        var corners = new List<LocalPoint>(route.Nodes.Count + 40) { from };
         // El viraje de salida empieza en el eje (donde terminó la carrera, con el rumbo de la pista) y es un arco del radio que
         // pide la velocidad: sin saltos de rumbo (prueba de Marco: en SCEL 17L el avión rotaba de golpe hacia la calle).
         var runwayNode = graph.Position(exit.RunwayNode);
         var entryNode = graph.Position(exit.EntryNode);
-        corners.AddRange(ExitArc(from, startHeadingDeg, runwayNode, entryNode, startSpeedKt));
+        var arc = ExitArc(from, startHeadingDeg, runwayNode, entryNode, startSpeedKt);
+        // El arco ya es suave: no pasa por Smooth, que le ponía en cada punto una curva del radio de las esquinas de rodaje
+        // (45 m) con rectas entre medio: a 28 kt, tirones de 4,5 m/s² laterales ("derecho y gira de inmediato", ADR-195).
+        var head = new List<LocalPoint>(arc.Count + 1) { from };
+        for (var k = 0; k < arc.Count - 1; k++)
+            head.Add(arc[k]);
+        // La ruta se suaviza desde el penúltimo punto del arco: así el final del arco es una esquina más y se redondea
+        // (si la calle dobla justo en la entrada, quedaba un quiebre sin curva en el empalme).
+        var corners = new List<LocalPoint>(route.Nodes.Count + 3) { head[^2], head[^1] };
+        head.RemoveAt(head.Count - 1);
         foreach (var n in route.Nodes)
             corners.Add(graph.Position(n));
         var stand = airport.Parkings[standIndex];
@@ -1127,7 +1164,11 @@ public sealed class DepartureAgent
                 corners.RemoveAt(corners.Count - 2);
             corners[^1] = Polyline.Offset(corners[^1], stand.HeadingTrueDeg + 180, standBackM);
         }
-        var taxi = Polyline.Smooth(corners, perf.Ground.CornerRadiusM);
+        var rest = Polyline.Smooth(corners, perf.Ground.CornerRadiusM).Points;
+        for (var k = 1; k < rest.Count; k++)
+            head.Add(rest[k]);
+        var taxi = new Polyline(head);
+        var marks = TaxiMarks(graph, taxi, taxi.Length, tailEdges: true);
         var runway = airport.Runways[exit.RunwayIndex];
         var a = new DepartureAgent(objectId, callsign, perf, DepartureTimings.Default, graph.Projection,
             new Polyline([from, Polyline.Offset(from, startHeadingDeg, 1)]), taxi, taxi.Length, startHeadingDeg, runway.ElevationFt,
@@ -1136,8 +1177,8 @@ public sealed class DepartureAgent
             RunwayIndex = exit.RunwayIndex,
             Runway = runway,
             Wake = wake,
-            Marks = TaxiMarks(graph, taxi, taxi.Length, tailEdges: true),
-            StartEdges = StartEdgesOf(graph, taxi, taxi.Length),
+            Marks = marks,
+            StartEdges = StartEdgesOf(graph, taxi, taxi.Length, marks),
             Graph = graph,
             HoldNode = standNode,
             HoldPosition = graph.Position(standNode),
@@ -1146,6 +1187,7 @@ public sealed class DepartureAgent
             StandSpoken = SpokenStand(stand),
         };
         // La cola pasa el punto de espera de la salida: largo del avión (~ envergadura) más 15 m de margen.
+        a.ExitArcEndS = taxi.Project(entryNode);
         var holdS = taxi.Project(graph.Position(exit.HoldNode));
         a.VacatedAt = Math.Min(taxi.Length, holdS + Math.Max(35, wingspanM) + 15);
         // Las calles que siguen desde ahí (las que dirá Ground), sin la de salida.
@@ -1202,7 +1244,7 @@ public sealed class DepartureAgent
         }
         runwayNode = corner;
         var v = speedKt * 0.514444;
-        var radius = Math.Max(40, v * v / 1.5);
+        var radius = Math.Max(Flight.FlightPlanner.MinExitRadiusM, v * v / Flight.FlightPlanner.ExitLateralAccelMs2);
         var tan = Math.Tan(Math.Min(theta, 175 * GeoMath.DegToRad) / 2);
         // La tangencia no puede pasar del tramo recto que queda ni de la calle de salida.
         // Siempre unos metros de recta antes del arco (el rumbo inicial es el de la pista).
@@ -1240,9 +1282,10 @@ public sealed class DepartureAgent
         _phaseTime = 0;
     }
 
-    private static long[] StartEdgesOf(TaxiGraph graph, Polyline taxi, double holdAt)
+    private static long[] StartEdgesOf(TaxiGraph graph, Polyline taxi, double holdAt, IReadOnlyList<TaxiMark>? known = null)
     {
-        var marks = TaxiMarks(graph, taxi, holdAt);
+        // El primer cruce no depende de tailEdges: se reutilizan las marcas ya calculadas si las hay.
+        var marks = known ?? TaxiMarks(graph, taxi, holdAt);
         return EdgesBetween(graph, taxi, 0, marks.Count > 0 ? marks[0].S : holdAt);
     }
 
@@ -1305,12 +1348,46 @@ public sealed class DepartureAgent
     /// </summary>
     public static IReadOnlyList<TaxiMark> TaxiMarks(TaxiGraph graph, Polyline taxi, double holdAt, bool tailEdges = false)
     {
+        // Descarte rápido (ADR-196: con la proyección sobre toda la ruta para cada nodo del aeropuerto, el traspaso a rodaje
+        // tardaba ~300 ms en el hilo de SimConnect y el simulador movía el avión solo: se ladeaba). Todo punto de la ruta queda
+        // a menos de medio paso de una muestra, así que un nodo a ≤ MarkMaxOffsetM de la ruta está a ≤ MarkMaxOffsetM + paso/2
+        // de alguna muestra: el resultado es el mismo.
+        const double sampleStepM = 20;
+        var limit = Math.Min(taxi.Length, holdAt + 5);
+        var samples = new List<LocalPoint>((int)(limit / sampleStepM) + 2);
+        for (var s = 0.0; s < limit + sampleStepM; s += sampleStepM)
+            samples.Add(taxi.PointAt(Math.Min(s, limit)));
+        var reach = MarkMaxOffsetM + sampleStepM / 2 + 1;
+        var reach2 = reach * reach;
+        double minE = double.MaxValue, maxE = double.MinValue, minN = double.MaxValue, maxN = double.MinValue;
+        foreach (var q in samples)
+        {
+            minE = Math.Min(minE, q.EastM);
+            maxE = Math.Max(maxE, q.EastM);
+            minN = Math.Min(minN, q.NorthM);
+            maxN = Math.Max(maxN, q.NorthM);
+        }
         var found = new List<(int Node, double S)>();
         for (var n = 0; n < graph.NodeCount; n++)
         {
             if (graph.IsParking(n) || graph.RunwayAt(n) >= 0 || graph.TaxiDegree(n) < 3)
                 continue;
             var p = graph.Position(n);
+            if (p.EastM < minE - reach || p.EastM > maxE + reach || p.NorthM < minN - reach || p.NorthM > maxN + reach)
+                continue;
+            var near = false;
+            foreach (var q in samples)
+            {
+                var dE = p.EastM - q.EastM;
+                var dN = p.NorthM - q.NorthM;
+                if (dE * dE + dN * dN <= reach2)
+                {
+                    near = true;
+                    break;
+                }
+            }
+            if (!near)
+                continue;
             var s = taxi.ProjectWithin(p, 0, holdAt + 5, out var lateral);
             if (lateral <= MarkMaxOffsetM && s > 1)
                 found.Add((n, s));

@@ -77,7 +77,8 @@ public class RealFleetTests
         var airports = WorldAirports.Parse(["ICAO,Lat,Lon,ElevFt", "AAAA,0,0,0", "BBBB,0,10,0", "CCCC,0,50,0"]);
         WorldLeg[] legs = [new("NNN1", "NNN", "AAAA", "BBBB"), new("NNN2", "NNN", "AAAA", "BBBB"), new("NNN3", "NNN", "AAAA", "CCCC")];
         var a = Assert.Single(TrafficDirector.BuildRouteList("AAAA", legs, airports).Airlines);
-        Assert.Equal(1 + TrafficDirector.SingleCallsignWeight, a.Weight);
+        // Dos indicativos a BBBB pesan su raíz (ADR-190); uno solo a CCCC, la mitad.
+        Assert.Equal(Math.Sqrt(2) + TrafficDirector.SingleCallsignWeight, a.Weight, 6);
         Assert.Equal(2, a.LegsNm.Count);
         Assert.InRange(a.LegsNm.Min(), 595, 605);
     }

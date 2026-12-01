@@ -62,6 +62,26 @@ public class TrafficDirectorTests
         Assert.Contains(routes.ForCallsign("LAN10"), l => l.Origin == "SCIE" && l.Destination == "SCEL");
     }
 
+    /// <summary>
+    /// ADR-197 (Marco: BAW9747 en A388 de Heathrow a Copenhague): un fuselaje ancho estacionado sale en un tramo largo. Con la
+    /// base real: BAW tiene tramos largos desde EGLL y la regla deja solo esos; sin ninguno largo, deja todos.
+    /// </summary>
+    [Fact]
+    public void A_parked_widebody_departs_on_a_long_leg_when_its_airline_has_one()
+    {
+        var egll = Airports.Value.Find("EGLL")!.Value;
+        var routes = WorldRoutes.LoadZone(WorldRoutes.PathFor(DataDir), new HashSet<string> { "EGLL" }, egll.Position, 50 * 1852);
+        var baw = routes.DeparturesFrom("EGLL").Where(l => l.Airline == "BAW").ToList();
+        double Nm(WorldLeg l) => Airports.Value.Find(l.Destination) is { } d ? GeoMath.DistanceM(egll.Position, d.Position) / 1852 : double.NaN;
+        Assert.Contains(baw, l => Nm(l) < 600); // también vuela corto (Copenhague, ~520 NM)
+        var picked = TrafficDirector.PreferLong(baw, Nm, shortOk: false);
+        Assert.NotEmpty(picked);
+        Assert.All(picked, l => Assert.False(Nm(l) < SimATC.Core.Fleet.TypeReach.WideShortNm, $"{l.Callsign} a {l.Destination}: {Nm(l):0} NM"));
+        Assert.Equal(baw.Count, TrafficDirector.PreferLong(baw, Nm, shortOk: true).Count);
+        var onlyShort = baw.Where(l => Nm(l) < 600).ToList();
+        Assert.Equal(onlyShort.Count, TrafficDirector.PreferLong(onlyShort, Nm, shortOk: false).Count);
+    }
+
     [Theory]
     [InlineData("LAN002  ", "LAN2")]
     [InlineData("SKU320", "SKU320")]

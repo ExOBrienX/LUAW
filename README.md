@@ -46,8 +46,10 @@ the simulator's ATC.
 <td width="50%" valign="top">
 
 ### Three ways to talk
-**Text** (TAB, arrow keys and Enter), **voice** with push-to-talk and local speech recognition, or a **copilot** that
-reads back and tunes for you. ATC and other pilots' voices run on your CPU, with a radio effect.
+**Text** (TAB, arrow keys and Enter), **voice** with local speech recognition, or a **copilot** that reads back and
+tunes for you. Push-to-talk works with a **keyboard key or any controller button**: joystick, HOTAS, throttle or a
+gamepad (D-pad included), even with the simulator in front. ATC and other pilots' voices run on your CPU, with a radio
+effect.
 
 </td>
 </tr>
@@ -55,27 +57,40 @@ reads back and tunes for you. ATC and other pilots' voices run on your CPU, with
 <td valign="top">
 
 ### Real traffic at any airport
-Real flights by callsign, with VATSIM routes or simulator airways. Parked aircraft, pushbacks, taxiing with crossings
-and one-way taxiways, queues at the holding point, takeoffs, sequenced arrivals, holds and go-arounds. It uses the
-**FSLTL** and **AIG** models you already have.
+Real flights by callsign, with VATSIM routes or simulator airways. Pushbacks, taxiing with crossings and one-way
+taxiways, queues at the holding point, takeoffs, sequenced arrivals, holds, go-arounds and smooth runway exits. Runways
+are chosen from the wind and the demand: one mixed runway when it is quiet, arrivals and departures split on
+parallels when it is busy. It uses the **FSLTL** and **AIG** models you already have.
 
 </td>
 <td valign="top">
 
-### Your SimBrief plan
-Briefing, SID, STAR and approach drawn like the FMS. Pick your runway among the ones in use; ATC follows the chart:
-STAR restrictions, published speeds, "ILS Z … via transition", and vectors to final when your route does not connect.
+### A believable airport
+Each airline parks at its own stands and terminal when the scenery says so (add-on sceneries included); cargo goes to
+cargo aprons, wide-bodies to the big gates, and an A380 to the stands that fit it. Real liveries, aircraft types that
+match the distance, and airlines that no longer fly are left out. Stands stay free for the next hour's arrivals.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### Radar and a live frequency
-A radar with routes, procedures and a card for every flight. On frequency you hear controllers working the other
-aircraft.
+### Your SimBrief plan
+Briefing, SID, STAR and approach drawn like the FMS. When you load the plan, pick your departure runway among the ones
+in use; ATC follows the chart: STAR restrictions, published speeds, "ILS Z … via transition", and vectors to final when
+your route does not connect. You join the arrival sequence like any other flight.
 
 </td>
+<td valign="top">
+
+### Radar and a live frequency
+A radar with runways in use, routes, procedures, aircraft silhouettes and a card for every flight ("why this
+aircraft" included). It can live in its own window, always on top. On frequency you hear controllers working the
+other aircraft.
+
+</td>
+</tr>
+<tr>
 <td valign="top">
 
 ### Light on resources
@@ -83,8 +98,30 @@ The engine allocates no memory in its hot loop. Only nearby flights exist in the
 keep flying virtually and **no aircraft vanishes in front of you**. Zero VRAM.
 
 </td>
+<td valign="top">
+
+### Built to be tested
+Interface in **English or Spanish**. LUAW tells you when a new version is out and what it brings, lists the traffic
+models you are missing, and **Report a problem** packs your logs into a zip (without your Windows user name) and opens
+the feedback form for you.
+
+</td>
 </tr>
 </table>
+
+<details>
+<summary><b>Settings worth knowing</b></summary>
+
+| Setting | What it does |
+|---|---|
+| Traffic level | **Average** (the airport as it is, recommended), **Low**, **Medium**, **High** or **Custom** (parked aircraft and % of the real schedule) |
+| Loading radius | Flights within it are in the simulator (20 to 100 NM); the rest fly on virtually and come back as you approach |
+| Key or button to talk | Press **Choose…** and then any key or controller button; it works with the simulator in front |
+| Copilot | Reads back for you, makes the routine calls, or only steps in when you do not read back in time |
+| Approach watch | Full (advisories and go-around), advisories only, or off: speed, path and stabilization on final |
+| Simulator time (experimental) | Off by default: traffic follows your PC's real UTC time. On: it follows the simulator's clock and speeds up with the sim rate |
+
+</details>
 
 <p align="center"><picture><img src="docs/readme/divider.svg" alt="" width="100%" /></picture></p>
 
@@ -177,7 +214,8 @@ Every instruction waits for your readback, and ATC checks it: say a different nu
 
 **Steps**
 
-1. Download the latest `LUAW-…-win-x64.zip` from [Releases](https://github.com/ExOBrienX/LUAW/releases).
+1. Download the latest `LUAW-…-win-x64.zip` from [Releases](https://github.com/ExOBrienX/LUAW/releases) or from
+   [flightsim.to](https://flightsim.to/addon/119356/luaw-atc-and-ai-traffic-for-msfs-2024-beta).
 2. Unzip it anywhere and run `LUAW\LUAW.exe` (.NET is included). The app is not code-signed, so Windows may ask:
    "More info" → "Run anyway".
 3. In the simulator, once: turn off its AI air traffic, set its ATC volume to 0 and do not load an IFR plan there.
@@ -218,23 +256,24 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1   # release zip in ar
 
 ## Status
 
-**Beta (0.9).** Tested in long IFR flights in South America, Europe and the USA. Known limits: joystick buttons for
-push-to-talk are not supported yet, and AI arrival sequencing does not yet coordinate with your vectors.
+**Beta (0.9.7).** Tested in long IFR flights in South America, Europe and the USA, and every change runs through traffic
+scenarios without the simulator (separation, runway incursions, deadlocks). Known limits: pilots crossing runways are not
+yet coordinated by Tower, there are no VFR or very short hops yet, and the simulator-time option is experimental.
 
 <table>
 <tr>
-<td align="center"><h3>57 000</h3><sub>lines of C#</sub></td>
-<td align="center"><h3>800+</h3><sub>passing tests</sub></td>
+<td align="center"><h3>65 000</h3><sub>lines of C#</sub></td>
+<td align="center"><h3>950+</h3><sub>passing tests</sub></td>
 <td align="center"><h3>626 000</h3><sub>real routes by callsign</sub></td>
 <td align="center"><h3>&lt; 0.5 ms</h3><sub>per engine step (p50)</sub></td>
 <td align="center"><h3>0 B</h3><sub>allocated in the hot loop</sub></td>
 </tr>
 </table>
 
-Bug reports, ideas and comments are welcome in the **[anonymous feedback form](https://forms.gle/voKhCbMmKeNZTsLP9)**
-(no sign-in), also from the app (Settings → About LUAW → Send feedback), or in
-[Issues](https://github.com/ExOBrienX/LUAW/issues). For a bug, press **Diagnostics → Export logs (zip)**, upload the zip
-it saves on your Desktop (Google Drive, Dropbox or similar) and paste the link in the form.
+Bug reports, ideas and comments are welcome in the **[feedback form](https://tally.so/r/9NQeXE)** (no account needed;
+it asks for an email only to reply to you), or in [Issues](https://github.com/ExOBrienX/LUAW/issues). The easiest way is
+from the app: **Settings → About LUAW → Report a problem** saves a zip with your logs on the Desktop (without your
+Windows user name), opens its folder and opens the form with your version and airport filled in: drag the zip onto it.
 
 ## Support
 

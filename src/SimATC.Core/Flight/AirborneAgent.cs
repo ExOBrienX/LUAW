@@ -309,6 +309,9 @@ public sealed class AirborneAgent
     /// <summary>Altura de las ruedas sobre la pista (ft): la del punto de referencia menos su altura sobre el suelo.</summary>
     private double WheelsAglFt => _alt - RunwayFt - _perf.ReferenceAglFt;
 
+    /// <summary>Pasado esto (m del umbral), sobre una pista más baja que los datos, la enderezada baja más rápido. APROXIMADO.</summary>
+    public const double TouchdownZoneM = 300;
+
     /// <summary>Muestra de altura del simulador (MSL y AGL): sobre la pista da su elevación real.</summary>
     public void OnAltitudeSample(double altitudeFt, double aglFt)
     {
@@ -316,6 +319,10 @@ public sealed class AirborneAgent
             return;
         var along = AlongFromThreshold(l);
         var ground = altitudeFt - aglFt;
+        // En la enderezada la pista nunca "baja" (ADR-191): cada muestra la bajaba con el avión, que quedaba flotando a 1–4 ft hasta
+        // frustrar por aterrizaje largo (EGLL 27R: 15 motores y al aire en 6 min, todos a ~720 m del umbral).
+        if (Phase == FlightPhase.Flare && !double.IsNaN(LearnedRunwayFt) && ground < LearnedRunwayFt)
+            return;
         // Solo sobre la pista (o justo antes): el terreno de la aproximación no es la pista.
         if (along > -250 && Math.Abs(ground - l.ElevationFt) < 150)
             LearnedRunwayFt = double.IsNaN(LearnedRunwayFt) ? ground : LearnedRunwayFt + (ground - LearnedRunwayFt) * 0.5;
@@ -476,7 +483,9 @@ public sealed class AirborneAgent
 
     public LightFlags Lights => Phase switch
     {
-        FlightPhase.Rollout or FlightPhase.Landed => LightFlags.Nav | LightFlags.Beacon | LightFlags.Strobe | LightFlags.Landing | LightFlags.Taxi,
+        // En la carrera, solo la de aterrizaje; la de taxi recién al salir de la pista, con el rodaje (ADR-193: al tocar se sumaba
+        // y se veía un golpe de luz).
+        FlightPhase.Rollout or FlightPhase.Landed => LightFlags.Nav | LightFlags.Beacon | LightFlags.Strobe | LightFlags.Landing,
         _ when _alt - EndElevationFt > 10_000 && _alt > 10_000 => LightFlags.Nav | LightFlags.Beacon | LightFlags.Strobe,
         _ => LightFlags.Nav | LightFlags.Beacon | LightFlags.Strobe | LightFlags.Landing,
     };
@@ -655,9 +664,28 @@ public sealed class AirborneAgent
     /// ADR-085: llegada a un aeropuerto que dejó de estar activo: sigue volando sin ATC (nadie la secuencia ni le habla) y
     /// termina lejos del piloto como los vuelos de paso.
     /// </summary>
+    /// <summary>
+    /// Liberada cerca de su pista o con destino a otro aeropuerto (ADR-187): termina el aterrizaje por su cuenta y, al tomar la
+    /// salida, el motor la quita aunque esté a la vista (ahí no tiene calles ni puesto). Antes, a 3 NM se daba por terminada y,
+    /// a la vista del piloto, subía recto a 3000 ft: las llegadas a la 27R de EGLL parecían hacer "touch and go".
+    /// </summary>
+    public bool LandsWithoutAtc { get; private set; }
+
+    /// <summary>Un vuelo a otro aeropuerto (no el activo) con pista conocida aterriza ahí en vez de seguir de largo (ADR-187).</summary>
+    public void LandWithoutAtc()
+    {
+        if (!ControlledArrival && Landing is not null)
+            LandsWithoutAtc = true;
+    }
+
+    /// <summary>A menos de esto (NM) de su pista, la llegada liberada aterriza igual (en vez de seguir de largo). APROXIMADO.</summary>
+    public const double LandWithoutAtcNm = 15;
+
     public void Release()
     {
         ControlledArrival = false;
+        LandsWithoutAtc = Landing is not null && Phase is FlightPhase.Approach or FlightPhase.Final or FlightPhase.Flare or FlightPhase.Rollout
+                          && RemainingNm < LandWithoutAtcNm;
         StandIndex = -1;
         ClearancePending = false;
         ClearedAltitudeFt = double.NaN;
@@ -717,6 +745,8 @@ public sealed class AirborneAgent
             return;
         if (Phase is FlightPhase.Finished)
         {
+            if (LandsWithoutAtc)
+                return; // detenida en la salida de la pista
             Coast(dt);
             return;
         }
@@ -798,7 +828,7 @@ public sealed class AirborneAgent
         }
 
         // Sin pista en el aeropuerto cargado: termina al llegar a su destino (otro aeropuerto, lejos del piloto).
-        if (!ControlledArrival && Phase is FlightPhase.Descent or FlightPhase.Approach or FlightPhase.Final && remainingNm < 3 && endAglFt < 3500)
+        if (!ControlledArrival && Phase is FlightPhase.Descent or FlightPhase.Approach or FlightPhase.Final && remainingNm < 3 && endAglFt < 3500 && !LandsWithoutAtc)
             Next(FlightPhase.Finished);
     }
 
@@ -844,7 +874,10 @@ public sealed class AirborneAgent
                 break;
             }
             case FlightPhase.Flare:
-                targetVs = -200;
+                // Pasada la zona de toma, con la pista del escenario más baja que los datos (pendiente, ADR-191), baja más rápido: toca
+                // antes del aterrizaje largo sin el salto de 5 ft que se veía.
+                targetVs = Landing is { } fl2 && AlongFromThreshold(fl2) > TouchdownZoneM && !double.IsNaN(LearnedRunwayFt)
+                           && LearnedRunwayFt < fl2.ElevationFt - 1 ? -500 : -200;
                 break;
             default:
             {
@@ -1089,7 +1122,7 @@ public sealed class AirborneAgent
         _pitch = Math.Max(0, _pitch - 1.5 * dt);
         _flaps = Math.Max(0, _flaps - 4 * dt);
         if (_rolloutM >= l.ExitAlongM)
-            Next(FlightPhase.Landed);
+            Next(LandsWithoutAtc ? FlightPhase.Finished : FlightPhase.Landed);
     }
 
     private void UpdateConfiguration(double dt, double remainingNm)
@@ -1138,12 +1171,39 @@ public sealed class AirborneAgent
     /// <summary>Motor y al aire decidido por el piloto (no estabilizado, aterrizaje largo).</summary>
     public string? LastGoAroundReason { get; private set; }
 
-    private void GoAroundSelf(string reason)
+    internal void GoAroundSelf(string reason)
     {
         if (Landing is not { } l)
             return;
+        // A otro aeropuerto, sin ATC (ADR-193): no da vueltas haciendo motores y al aire (un easyJet llegaba 5000 ft alto a la 25
+        // de otro aeropuerto y repetía); se da por terminado y el motor lo quita, como antes de ADR-187.
+        if (LandsWithoutAtc)
+        {
+            LastGoAroundReason = reason;
+            Next(FlightPhase.Finished);
+            return;
+        }
         LastGoAroundReason = reason;
+        // ADR-190: antes no quedaba en el log (EGLL 27R: varios motores y al aire sin una línea). Con los datos para ver la causa:
+        // la altura de las ruedas, dónde estaba y la elevación de la pista que usó (la de los datos o la medida en el simulador).
+        var along = AlongFromThreshold(l);
+        var toThresholdNm = Math.Max(0, -along) / UnitConversions.MetersPerNauticalMile;
+        var glide = RunwayFt + _perf.ReferenceAglFt + ThresholdCrossingFt + toThresholdNm * FlightPlanner.GlideFtPerNm(_path.GlideDeg);
+        var ias = _tasKt / (1 + 0.02 * Math.Max(0, _alt) / 1000);
+        _goAroundLog = Text.Tr.F("{0}: ruedas a {1:0} ft sobre la pista, a {2:0} m del umbral de la {3}, {4:+0;-0} ft respecto de la senda, {5:0} kt (Vapp {6:0}); pista a {7:0} ft (datos {8:0}, simulador {9})",
+            Text.Tr.T(reason), WheelsAglFt, along, l.Ident, _alt - glide, ias, _vapp, RunwayFt, l.ElevationFt,
+            double.IsNaN(LearnedRunwayFt) ? "—" : LearnedRunwayFt.ToString("0", System.Globalization.CultureInfo.InvariantCulture));
         GoAround(FlightPlanner.GoAround(l, _pos), l.ElevationFt + 3000);
+    }
+
+    private string? _goAroundLog;
+
+    /// <summary>El detalle del último motor y al aire propio, una sola vez (el motor lo escribe en el log), o null.</summary>
+    public string? TakeGoAroundLog()
+    {
+        var s = _goAroundLog;
+        _goAroundLog = null;
+        return s;
     }
 
     /// <summary>El motor lo marca como terminado (fuera de la ventana).</summary>

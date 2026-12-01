@@ -121,11 +121,11 @@ public sealed class WorldRoutes
         using var file = File.OpenRead(path);
         using var gz = new GZipStream(file, CompressionMode.Decompress);
         using var reader = new StreamReader(gz);
-        return ParseZone(reader, zoneAirports, center, radiusM, keepForeign);
+        return ParseZone(reader, zoneAirports, center, radiusM, keepForeign, DefunctAirlines.Load(DefunctAirlines.PathNextTo(path)));
     }
 
     public static WorldRoutes ParseZone(TextReader reader, IReadOnlySet<string> zoneAirports, GeoPoint center, double radiusM,
-        Func<string, bool>? keepForeign = null)
+        Func<string, bool>? keepForeign = null, HashSet<string>? defunct = null)
     {
         var zoneLegs = new List<WorldLeg>();
         var routes = new WorldRoutes { Center = center, RadiusM = radiusM };
@@ -136,6 +136,12 @@ public sealed class WorldRoutes
             var comma = line.IndexOf(',');
             if (comma <= 0)
                 continue;
+            // Aerolíneas que ya no vuelan (ADR-188): sus rutas viejas siguen en la base de ADS-B; no se cargan nunca.
+            if (defunct is not null && comma >= 3 && defunct.GetAlternateLookup<ReadOnlySpan<char>>().Contains(line.AsSpan(0, 3)))
+            {
+                routes.DefunctLegs++;
+                continue;
+            }
             if (comma >= 3)
                 totals[line.AsSpan(0, 3)] = totals.TryGetValue(line.AsSpan(0, 3), out var n) ? n + 1 : 1;
             var codes = line.AsSpan(comma + 1);
@@ -191,6 +197,9 @@ public sealed class WorldRoutes
 
     /// <summary>Tramos que no se cargaron por ser de código compartido.</summary>
     public int CodeshareLegs { get; private set; }
+
+    /// <summary>Rutas que no se cargaron por ser de aerolíneas que ya no vuelan (ADR-188).</summary>
+    public int DefunctLegs { get; private set; }
 
     /// <summary>
     /// ¿Es un número de código compartido? Un tramo dentro de una región que no es la de la aerolínea (QTR EGLL-EBBR, KAL

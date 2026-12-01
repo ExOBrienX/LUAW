@@ -171,7 +171,7 @@ public sealed partial class MainWindowViewModel
         // Las salidas, del horario real de salidas (ADR-139): en un pico de salidas, una pista solo de salidas y otra mixta
         // (ADR-138). Sin horario todavía, otras tantas como llegadas. Solo cambia si se mueve en 8 o más por hora, para que
         // las pistas no vayan y vuelvan por un avión de más o de menos en el horario.
-        var departures = _director?.ScheduledDeparturesPerHour(ap.Icao, DateTime.UtcNow) ?? demand;
+        var departures = _director?.ScheduledDeparturesPerHour(ap.Icao, _trafficClock.Now) ?? demand;
         // Al cargarse la base de rutas la demanda pasa de una estimación por puertas a la real: se recalcula en ese momento
         // (ADR-165; en KMIA quedó 5 minutos con una sola pista mixta para 20 llegadas por hora).
         var known = _director?.RoutesKnown == true;
@@ -242,14 +242,19 @@ public sealed partial class MainWindowViewModel
     }
 
     /// <summary>Llega desde el hilo del puente cada ~1 s.</summary>
-    private void OnAmbientWeather(AmbientWeather ambient) => Dispatcher.UIThread.Post(() => ApplyWeather(ambient));
+    private void OnAmbientWeather(AmbientWeather ambient)
+    {
+        if (ambient.SimUtc is { } simUtc)
+            _trafficClock.Sync(simUtc); // hora del simulador (ADR-194, solo se usa en modo experimental)
+        Dispatcher.UIThread.Post(() => ApplyWeather(ambient));
+    }
 
     private void ApplyWeather(AmbientWeather ambient)
     {
         _lastAmbient = ambient; // QNH cerca del destino (bloque C)
         if (Airport is not { } airport || _runwaySelector is null || _atis is null)
             return;
-        var now = DateTime.UtcNow; // hora del PC: la del simulador por SimConnect está por verificar (V-20)
+        var now = DateTime.UtcNow; // hora del PC (la del simulador solo se usa para el tráfico experimental, ADR-194)
         // Solo cuentan las muestras tomadas en el aeropuerto: el viento medio de 2 min es el del aeropuerto.
         var atAirport = WeatherObservation.IsAtAirport(airport.Reference, ambient);
         var t = _windClock.Elapsed.TotalSeconds;

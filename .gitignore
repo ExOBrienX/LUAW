@@ -12,3 +12,6 @@ ui-shots*/
 
 # Paquetes de tools/package.ps1
 artifacts/
+
+# Log del Probe --arrival (ADR-196)
+probe-arrival.log

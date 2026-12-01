@@ -69,4 +69,16 @@ public readonly record struct AmbientWeather(
 {
     /// <summary>Máscara de <c>AMBIENT PRECIP STATE</c> (2 nada, 4 lluvia, 8 nieve) a <see cref="Atc.Precipitation"/>.</summary>
     public static Precipitation FromMask(int mask) => (mask & 8) != 0 ? Precipitation.Snow : (mask & 4) != 0 ? Precipitation.Rain : Precipitation.None;
+
+    /// <summary>Hora UTC del simulador (<c>ABSOLUTE TIME</c>, V-20); null si no llegó o no es válida (p. ej. en el menú).</summary>
+    public DateTime? SimUtc { get; init; }
+
+    /// <summary><c>ABSOLUTE TIME</c> (segundos desde el 1/1/1 d. C., Zulu) a fecha UTC; null fuera de 2000-2100.</summary>
+    public static DateTime? FromAbsoluteTime(double seconds)
+    {
+        if (double.IsNaN(seconds) || seconds <= 0 || seconds >= DateTime.MaxValue.Ticks / (double)TimeSpan.TicksPerSecond)
+            return null;
+        var t = new DateTime((long)(seconds * TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+        return t.Year is >= 2000 and < 2100 ? t : null;
+    }
 }

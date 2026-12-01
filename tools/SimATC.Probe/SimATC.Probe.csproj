@@ -8,6 +8,8 @@
     <ProjectReference Include="..\..\src\SimATC.Core\SimATC.Core.csproj" />
     <ProjectReference Include="..\..\src\SimATC.Sim\SimATC.Sim.csproj" />
     <ProjectReference Include="..\..\src\SimATC.Voice\SimATC.Voice.csproj" />
+    <!-- El mismo lector de mandos que la app, para el comando joystick (ADR-198). -->
+    <Compile Include="..\..\src\SimATC.App\Audio\PttPad.cs" Link="PttPad.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime" />

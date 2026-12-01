@@ -121,6 +121,12 @@ public interface ISimBridge : IDisposable
     /// </summary>
     bool AirborneVelocities { get; set; }
 
+    /// <summary>
+    /// Escribir la velocidad de giro en tierra (ROTATION VELOCITY BODY Y, escribible según el SDK) con este signo: 0 no se
+    /// escribe (por defecto), +1 o −1. Prueba de ADR-196: el modelo se ladeaba al empezar a virar en la salida de pista.
+    /// </summary>
+    int GroundYawRateSign { get; set; }
+
     /// <summary>"Aplicar OFP al avión" (ADR-079): escribe combustible, carga y datos de ATC del avión del piloto; devuelve el resumen.</summary>
     Task<string> ApplyLoadAsync(AircraftLoadRequest request, CancellationToken ct);
 

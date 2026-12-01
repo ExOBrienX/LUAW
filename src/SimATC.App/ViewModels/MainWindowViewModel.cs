@@ -296,6 +296,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     end.Runway, end.Primary, perf, DepartureTimings.Default, model.EngineCount, occupied) is null)
                 continue;
             _parked.Release(p.ObjectId);
+            // A mano (botón Launch): su vuelo programado, con indicativo real y destino (ADR-197), no su número de cola.
+            if (callsign is null && _director?.TakeForManualLaunch(p) is { } scheduled)
+                flightId = scheduled;
             SetBusy(true);
             try
             {
@@ -315,7 +318,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 _flights[objectId] = (p.Aircraft, end.Label, agent);
                 if (SelectedId == p.ObjectId)
                     SelectedId = objectId; // el relevo cambia el ObjectId: el inspector sigue con el mismo avión
-                TrafficStatus = Tr.F("{0} ({1} {2}) sale de {3} hacia {4}.", p.Aircraft.TailNumber, p.Aircraft.Airline, p.Aircraft.Type, p.Aircraft.Parking.DisplayName, end.Label);
+                TrafficStatus = Tr.F("{0} ({1} {2}) sale de {3} hacia {4}.", flightId, p.Aircraft.Airline, p.Aircraft.Type, p.Aircraft.Parking.DisplayName, end.Label);
             }
             catch (Exception ex)
             {
@@ -458,6 +461,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         SelectedRunwayEnd = AutoRunway;
         InitAirportAtc(airport);
         Log(Tr.F("Rodaje {0}: {1}.", airport.Icao, _graph.Health.Summary)); // grafo revisado y reparado (ADR-093)
+        // Qué dio el simulador de los puestos y qué falta (ADR-190).
+        foreach (var line in Core.Airports.StandReport.Lines(airport))
+            Log(line);
         Status = Tr.F("Conectado · {0} {1} ({2}) · ", airport.Icao, airport.Name, (fromCache ? Tr.T("caché") : "simulador")) +
                  Tr.F("{0} pistas, {1} puntos, {2} puestos", airport.Runways.Count, airport.TaxiPoints.Count, airport.Parkings.Count);
     }

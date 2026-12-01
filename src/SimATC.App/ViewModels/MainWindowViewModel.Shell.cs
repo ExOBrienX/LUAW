@@ -302,6 +302,18 @@ public sealed partial class MainWindowViewModel
         set => Change(_settings with { TrafficDensity = (int)Math.Clamp(value, 0, 300) }, nameof(TrafficDensity), nameof(TrafficLevelSummary));
     }
 
+    /// <summary>Hora del simulador para el tráfico (ADR-194, experimental).</summary>
+    public bool SimTimeExperimental
+    {
+        get => _settings.SimTimeExperimental;
+        set
+        {
+            Change(_settings with { SimTimeExperimental = value }, nameof(SimTimeExperimental));
+            _trafficClock.UseSimulatorTime = value;
+            Log(value ? Tr.T("Hora del tráfico: la del simulador (experimental).") : Tr.T("Hora del tráfico: la real del PC."));
+        }
+    }
+
     public bool MessageSound
     {
         get => _settings.MessageSound;
@@ -418,6 +430,12 @@ public sealed partial class MainWindowViewModel
         set => Change(_settings with { CompactAlwaysOnTop = value }, nameof(CompactAlwaysOnTop));
     }
 
+    public bool RadarAlwaysOnTop
+    {
+        get => _settings.RadarAlwaysOnTop;
+        set => Change(_settings with { RadarAlwaysOnTop = value }, nameof(RadarAlwaysOnTop));
+    }
+
     private void Change(AppSettings next, params string[] properties)
     {
         if (next == _settings)
@@ -469,7 +487,7 @@ public sealed partial class MainWindowViewModel
     {
         _clock.Tick += (_, _) =>
         {
-            UtcTime = DateTime.UtcNow.ToString("HH:mm") + " Z";
+            UtcTime = _trafficClock.Now.ToString("HH:mm") + " Z";
             UpdateDiagnostics();
             RelocateTick();
             try
@@ -489,9 +507,12 @@ public sealed partial class MainWindowViewModel
         SelectedTrafficFilter = TrafficFilters[0];
         _bridge.UserLoadUpdated += OnUserLoad;
         _bridge.AmbientWeatherUpdated += OnAmbientWeather;
+        // Hora del tráfico (ADR-194): entre muestras del simulador avanza con el simrate y se detiene en pausa.
+        _trafficClock.UseSimulatorTime = _settings.SimTimeExperimental;
+        _bridge.Frame += f => _trafficClock.Advance(f.RealSeconds, f.SimRate, f.Paused);
         InitPlan();
         _clock.Start();
-        UtcTime = DateTime.UtcNow.ToString("HH:mm") + " Z";
+        UtcTime = _trafficClock.Now.ToString("HH:mm") + " Z";
         InitAtc();
         InitVoice();
         InitMic();

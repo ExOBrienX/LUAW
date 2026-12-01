@@ -233,15 +233,22 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    /// <summary>Cuántos archivos de log (los más nuevos) van en el zip para reportar un problema.</summary>
-    public const int ExportLogFiles = 12;
-
     /// <summary>
     /// Para reportar un problema (ADR-160: un usuario no supo subir sus logs): arma un zip en el escritorio con los logs más
     /// recientes y el de esta sesión, y lo muestra en el Explorador. No lleva la configuración (tiene el usuario de SimBrief).
     /// </summary>
     [RelayCommand]
     private void ExportLogs()
+    {
+        if (CreateLogsZip() is { } zip)
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = true });
+    }
+
+    /// <summary>
+    /// El zip en el escritorio con los logs más recientes y el de esta sesión, sin el usuario de Windows (ADR-189: lo
+    /// reemplaza en las rutas). Null si no se pudo escribir.
+    /// </summary>
+    private string? CreateLogsZip()
     {
         try
         {
@@ -251,26 +258,35 @@ public sealed partial class MainWindowViewModel
             var zip = Path.Combine(desktop, $"LUAW-logs-{DateTime.Now:yyyyMMdd-HHmm}.zip");
             if (File.Exists(zip))
                 File.Delete(zip);
+            var user = Environment.UserName;
             using (var archive = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
             {
-                var files = new DirectoryInfo(dir).GetFiles("*.txt").OrderByDescending(f => f.LastWriteTimeUtc).Take(ExportLogFiles);
-                foreach (var f in files)
+                var available = new DirectoryInfo(dir).GetFiles("*.txt");
+                var names = Core.Diagnostics.ProblemReport.PickLogFiles(available.Select(f => (f.Name, f.LastWriteTimeUtc)), DateTime.UtcNow);
+                foreach (var f in available.Where(f => names.Contains(f.Name)))
                 {
                     // El log de la sesión actual sigue abierto para escribir: se lee compartido.
                     using var input = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var entry = archive.CreateEntry(f.Name).Open();
-                    input.CopyTo(entry);
+                    using var reader = new StreamReader(input);
+                    using var output = new StreamWriter(archive.CreateEntry(f.Name).Open());
+                    while (reader.ReadLine() is { } line)
+                        output.WriteLine(Core.Diagnostics.ProblemReport.Scrub(line, user));
                 }
-                using var current = new StreamWriter(archive.CreateEntry($"current-{DateTime.Now:yyyyMMdd-HHmmss}.txt").Open());
-                foreach (var line in _logLines)
-                    current.WriteLine(line);
+                // Sin archivo de la sesión (no se pudo escribir), lo que hay en memoria; con archivo, ya va arriba (antes iba repetido).
+                if (_sessionLogPath is null || !File.Exists(_sessionLogPath))
+                {
+                    using var current = new StreamWriter(archive.CreateEntry($"current-{DateTime.Now:yyyyMMdd-HHmmss}.txt").Open());
+                    foreach (var line in _logLines)
+                        current.WriteLine(Core.Diagnostics.ProblemReport.Scrub(line, user));
+                }
             }
             TrafficStatus = Tr.F("Logs exportados a {0}.", zip);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = true });
+            return zip;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             TrafficStatus = Tr.F("No se pudieron exportar los logs ({0}).", ex.Message);
+            return null;
         }
     }
 

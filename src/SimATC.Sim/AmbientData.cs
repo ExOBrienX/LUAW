@@ -21,6 +21,7 @@ internal struct AmbientData
     public double SeaLevelPressureMb;
     public double PrecipitationMask;
     public double MagVarDeg;
+    public double AbsoluteTimeS;
 
     private static readonly (string SimVar, string Unit)[] Definition =
     [
@@ -35,6 +36,7 @@ internal struct AmbientData
         ("SEA LEVEL PRESSURE", "millibars"),
         ("AMBIENT PRECIP STATE", "mask"),
         ("MAGVAR", "degrees"),
+        ("ABSOLUTE TIME", "seconds"), // variable de entorno, se pide por SimConnect como una SimVar (V-20, SDK 1.8.1)
     ];
 
     public static void Register(SimConnect sim, Enum definitionId)

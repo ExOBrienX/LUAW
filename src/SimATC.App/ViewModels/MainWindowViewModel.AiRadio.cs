@@ -44,6 +44,12 @@ public sealed partial class MainWindowViewModel
         engine.Radio.EnrouteKhz = khz;
     }
 
+    /// <summary>
+    /// Hora del simulador experimental con simrate ×4 o más (ADR-194): el ATC no habla (solo texto) y la charla de los IA
+    /// no entra al chat, que si no pasaría demasiado rápido para leerla. Lo que el ATC te dice a ti sigue como texto.
+    /// </summary>
+    private bool FastSimRate => _trafficClock.UseSimulatorTime && (_engine?.SimRate ?? 1) >= 3;
+
     /// <summary>Del reloj de 1 s: muestra lo que dijeron los IA y su ATC en la frecuencia de COM1.</summary>
     private void ShowAiRadio()
     {
@@ -53,7 +59,7 @@ public sealed partial class MainWindowViewModel
         {
             // Al chat de cada radio sintonizada en esa frecuencia (COM1 a COM3).
             // Con el avión apagado no se oye nada (y no se acumula para después).
-            if (!RadiosPowered || !AnyRadioOn(line.Khz) || _phrases is not { } phrases || _stations is null)
+            if (!RadiosPowered || !AnyRadioOn(line.Khz) || FastSimRate || _phrases is not { } phrases || _stations is null)
                 continue;
             // En ruta (ADR-089) la dependencia es el Centro con que está el piloto en esa frecuencia.
             var station = line.Station == AtcRole.Center ? _session?.StationOnFrequency(line.Khz) : _stations.For(line.Station);

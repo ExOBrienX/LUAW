@@ -71,7 +71,7 @@ public sealed partial class MainWindowViewModel
     /// <summary>Lo dice por voz (si está activada) y llama a <paramref name="show"/> cuando empieza a sonar.</summary>
     private Task Speak(int khz, VoiceRole role, string who, string text, Action<double?> show)
     {
-        if (!VoiceOn || _voice is null)
+        if (!VoiceOn || _voice is null || FastSimRate)
         {
             show(null);
             return Task.CompletedTask;
