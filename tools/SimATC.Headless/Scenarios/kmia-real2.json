@@ -1,0 +1,7 @@
+{
+  "airport": "KMIA", "seed": 9, "hours": 2, "runways": ["08R"],
+  "departures": [],
+  "windFromDeg": 130, "windKt": 6,
+  "flow": { "startS": 0, "intervalS": 75, "maxOnGround": 24 },
+  "arrivals": { "startS": 30, "intervalS": 100, "runways": ["08L", "09"] }
+}

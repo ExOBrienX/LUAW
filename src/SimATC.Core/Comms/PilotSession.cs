@@ -166,6 +166,12 @@ public sealed partial class PilotSession(DepartureContext ctx, Random? random = 
 
     private readonly SquawkGenerator _squawks = new(random);
     private ExpectedReadback? _expected;
+
+    /// <summary>La última colación aceptada: si pide "say again" después, la vuelve a colacionar (0.9.8).</summary>
+    private ExpectedReadback? _acceptedExpected;
+
+    /// <summary>Tras repetir algo ya colacionado: su nueva colación se acepta sin respuesta ni cambio de fase (0.9.8).</summary>
+    private ExpectedReadback? _repeatReadback;
     private AtcTransmission? _lastInstruction;
     private double _instructionAtS;
     private int _recalls;
@@ -304,7 +310,21 @@ public sealed partial class PilotSession(DepartureContext ctx, Random? random = 
 
         // "Say again" (aunque traiga más palabras): repite la última instrucción de esa dependencia, colacionada o no.
         if (m.Has(PilotIntent.SayAgain) && _lastInstruction is { } again && again.Station.Role == station.Role)
+        {
+            _repeatReadback = _expected is null ? _acceptedExpected : null;
             return [Repeat(again, nowS)];
+        }
+        // Lo repitió ya colacionado y el piloto lo vuelve a colacionar: antes caía en "say again" y parecía trabado.
+        if (_repeatReadback is { } repeat)
+        {
+            _repeatReadback = null;
+            if (_expected is null && _lastInstruction?.Station.Role == station.Role
+                && ReadbackChecker.Check(m, repeat, ctx.Strictness()).Verdict == ReadbackVerdict.Correct)
+            {
+                LastReadbackAccepted = true;
+                return [];
+            }
+        }
 
         // "¿Estoy autorizado?" / "sigo esperando" (ADR-132): lo vigente, reevaluando lo que estaba en espera.
         if (m.Has(PilotIntent.Confirm))
@@ -564,6 +584,7 @@ public sealed partial class PilotSession(DepartureContext ctx, Random? random = 
     private IReadOnlyList<AtcTransmission> ReadbackCorrect(AtcStation station)
     {
         _advisoryReadback = null;
+        _acceptedExpected = _expected;
         // La última instrucción se conserva: el piloto puede pedir "say again" aunque ya la haya colacionado.
         _expected = null;
         LastReadbackAccepted = true;

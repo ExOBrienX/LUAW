@@ -1,4 +1,4 @@
-using SimATC.Core.Engine;
+﻿using SimATC.Core.Engine;
 using SimATC.Core.Geo;
 
 using SimATC.Core.Text;
@@ -17,6 +17,11 @@ public sealed class GroundControl(GroundCoordinator safety)
     public const double PushEndSpacingM = 80;
     /// <summary>Tráfico cuya ruta pasa a menos de esto del fin del pushback lo impide (m).</summary>
     public const double PushTrafficClearM = 40;
+    /// <summary>
+    /// Puestos vecinos (m entre los aviones): no empujan a la vez (ADR-218, EGCC: dos puestos a 37 m empujaban en paralelo y
+    /// pasaban ala con ala; los fines quedaban a más de <see cref="PushEndSpacingM"/> porque salían a calles distintas).
+    /// </summary>
+    public const double AdjacentPushM = 60;
 
     /// <summary>
     /// Un pushback con tráfico que viene se autoriza si ese tráfico está a más de esto (m, más su media envergadura) y llega
@@ -37,6 +42,13 @@ public sealed class GroundControl(GroundCoordinator safety)
     // Bloqueos ya anotados en el log (por los aviones del ciclo) y cuándo (en ticks de Ground, 10 por segundo).
     private readonly Dictionary<string, long> _reported = [];
     private const long ReportEveryTicks = 300;
+    /// <summary>
+    /// Cuándo se le indicó ceder el paso a cada avión (tick). Si vuelve al mismo bloqueo antes de 60 s, ceder no sirvió (ya
+    /// estaban de frente: KMIA, una llegada y una salida nariz con nariz en P; Ground le indicó ceder 245 veces y la cola
+    /// tapó la salida de la 08L): se prueba primero una ruta nueva (ADR-207).
+    /// </summary>
+    private readonly Dictionary<uint, long> _gaveWayAt = [];
+    private const long GiveWayRetryTicks = 600;
     private long _tick;
 
     /// <summary>Un tick: autorizaciones de pushback y resolución de bloqueos confirmados.</summary>
@@ -97,8 +109,10 @@ public sealed class GroundControl(GroundCoordinator safety)
             var holdsContested = false;
             foreach (var m in cycle)
                 holdsContested |= m.Hold == HoldKind.Intersection && m.HoldFor == v.ObjectId;
-            if (holdsContested && _safety.GiveWay(v, GroundCoordinator.YieldS) > 0)
+            var repeated = _gaveWayAt.TryGetValue(v.ObjectId, out var gaveAt) && _tick - gaveAt < GiveWayRetryTicks;
+            if (holdsContested && !repeated && _safety.GiveWay(v, GroundCoordinator.YieldS) > 0)
             {
+                _gaveWayAt[v.ObjectId] = _tick;
                 _safety.Report(Tr.F("{0}: bloqueo con {1}; Ground le indica ceder el paso.", v.Callsign, names));
                 return true;
             }
@@ -109,6 +123,19 @@ public sealed class GroundControl(GroundCoordinator safety)
             {
                 _safety.RouteChanged(v, oldMarks);
                 _safety.Report(Tr.F("{0}: bloqueo de frente con {1}; Ground le da una ruta nueva vía {2}.", v.Callsign, other.Callsign, string.Join(", ", v.Taxiways)));
+                return true;
+            }
+        }
+        // Nadie pudo desviarse: ceder el paso otra vez, como antes (mejor que nada).
+        foreach (var v in order)
+        {
+            var holdsContested = false;
+            foreach (var m in cycle)
+                holdsContested |= m.Hold == HoldKind.Intersection && m.HoldFor == v.ObjectId;
+            if (holdsContested && _safety.GiveWay(v, GroundCoordinator.YieldS) > 0)
+            {
+                _gaveWayAt[v.ObjectId] = _tick;
+                _safety.Report(Tr.F("{0}: bloqueo con {1}; Ground le indica ceder el paso.", v.Callsign, names));
                 return true;
             }
         }
@@ -180,6 +207,18 @@ public sealed class GroundControl(GroundCoordinator safety)
         var myArrival = a.PushbackRemainingS + mineS / Math.Max(a.TaxiSpeedMps, 1);
         var theyLeave = o.PushbackRemainingS + 2 * o.WingspanM / Math.Max(o.TaxiSpeedMps, 1);
         return myArrival < theyLeave;
+    }
+
+    /// <summary>
+    /// ¿El rodaje de <paramref name="a"/> (después del pushback) pasa cerca de donde está <paramref name="o"/> ahora, con
+    /// rumbos opuestos? Entonces un "give way" deja a los dos enfrentados (ADR-208).
+    /// </summary>
+    internal static bool MeetsHeadOn(DepartureAgent a, DepartureAgent o, double clear)
+    {
+        var at = a.Projection.ToLocal(o.Projection.ToGeo(o.Position));
+        var s = a.TaxiPath.ProjectWithin(at, 0, a.TaxiPath.Length, out var lateral);
+        return lateral < clear
+               && Math.Abs(GeoMath.AngleDiffDeg(a.TaxiPath.HeadingAt(s), o.HeadingDeg)) >= PushOpposingAngleDeg;
     }
 
     /// <summary>Margen (m) entre donde puede detenerse el que viene y su punto de parada, para darle "give way".</summary>
@@ -274,7 +313,8 @@ public sealed class GroundControl(GroundCoordinator safety)
             // Otro pushback (en curso, recién terminado o ya autorizado antes) que usa el mismo lugar.
             var otherPushing = o.Phase is DeparturePhase.Pushback or DeparturePhase.PushbackComplete
                 || (o.Phase == DeparturePhase.BeaconOn && o.IsCleared(ClearanceKind.Pushback));
-            if (otherPushing && LocalPoint.Distance(o.PushEnd, end) < PushEndSpacingM)
+            if (otherPushing && (LocalPoint.Distance(o.PushEnd, end) < PushEndSpacingM
+                                 || o.Phase != DeparturePhase.PushbackComplete && LocalPoint.Distance(o.Position, a.Position) < AdjacentPushM))
             {
                 a.Hold = HoldKind.PushbackTraffic;
                 a.HoldFor = o.ObjectId;
@@ -293,7 +333,9 @@ public sealed class GroundControl(GroundCoordinator safety)
                 {
                     // Si el que viene rueda en el mismo sentido y todavía puede detenerse con margen, Ground le dice que
                     // ceda el paso ("give way") y el pushback se autoriza sin esperar a que pase (hito 4e-2).
-                    if (!HasFollower(o, agents) && GiveWayStop(a, o, s, clear) is { } stop)
+                    // Salvo que mi rodaje pase después por donde está él, de frente: quedaríamos nariz con nariz (ADR-208, KMIA:
+                    // la llegada cedió el paso a 340 m de su puesto y la salida, ya empujada, tenía que rodar hacia ella).
+                    if (!HasFollower(o, agents) && !MeetsHeadOn(a, o, clear) && GiveWayStop(a, o, s, clear) is { } stop)
                     {
                         _pendingGiveWay.Add((o, stop));
                         continue;

@@ -97,6 +97,17 @@ public sealed partial class PilotSession
     public const double SequenceMaxNm = 35;
     public const double SequenceMaxAglFt = 12_000;
 
+    /// <summary>
+    /// Velocidad más baja que el ATC asigna a un reactor según dónde va (0.9.8: pedía 180 kt a 13 000 ft, por debajo de la carta):
+    /// 250 kt a 10 000 ft o más; 210 kt más abajo; 170 kt a menos de <see cref="SlowSpeedNm"/> del umbral. Práctica de control
+    /// de velocidad de aproximación (FAA JO 7110.65 §5-7-2). La final (160 kt establecido) va aparte. APROXIMADO.
+    /// </summary>
+    public static double MinAssignableKt(double altFt, double thresholdNm) =>
+        altFt >= 10_000 ? 250 : thresholdNm > SlowSpeedNm ? 210 : 170;
+
+    /// <summary>Más cerca del umbral que esto (NM), el ATC ya puede pedir 170 kt.</summary>
+    public const double SlowSpeedNm = 20;
+
     /// <summary>En espera tras la frustrada: tiempo mínimo en el fijo antes de la nueva autorización (s, ~un circuito corto).</summary>
     public const double HoldMinS = 120;
 
@@ -113,6 +124,29 @@ public sealed partial class PilotSession
     private double _speedAtS;
     private bool _speedRepeated;
     private bool _expediteGiven;
+
+    /// <summary>Cuándo se le dijo "acelere el descenso" (s), para darle tiempo antes de un 360.</summary>
+    private double _expediteAtS = double.NegativeInfinity;
+
+    /// <summary>Tras "acelere el descenso", segundos sin 360 por altura: que se vea el efecto. APROXIMADO.</summary>
+    public const double ExpediteGraceS = 90;
+
+    /// <summary>Pendiente (ft por NM) de la senda de 3° desde la altitud de la aproximación hasta el umbral.</summary>
+    private const double GlidePathFtPerNm = 318;
+
+    /// <summary>
+    /// ¿Con la velocidad vertical que lleva (al menos 1500 ft/min) llega a la altitud de la aproximación y después a la senda
+    /// dentro de las millas que tiene por delante? Entonces no está "demasiado alto" aunque la regla de 3 NM por 1000 ft diga
+    /// que sí (los FMS bajan más empinado con aerofrenos).
+    /// </summary>
+    private bool DescentRateMakesIt(ArrivalInfo arrival, double altFt, double? vs, double available)
+    {
+        if (vs is not { } v || v > -1500 || ctx.GroundSpeedKt?.Invoke() is not { } gs || gs <= 0)
+            return false;
+        var toApproachNm = Math.Max(0, altFt - arrival.ApproachAltitudeFt) / -v * gs / 60;
+        var finalNm = Math.Max(0, arrival.ApproachAltitudeFt - arrival.Airport.ElevationFt) / GlidePathFtPerNm;
+        return toApproachNm + finalNm <= available;
+    }
     private bool _orbitGiven;
     private bool _sequenceOrbitGiven;
     private bool _profileAdvised;
@@ -140,6 +174,7 @@ public sealed partial class PilotSession
         _lowAltitudeWarned = false;
         _gateChecked = false;
         _expediteGiven = false;
+        _expediteAtS = double.NegativeInfinity;
         _orbitGiven = false;
         _wakeCautioned = false;
     }
@@ -259,44 +294,14 @@ public sealed partial class PilotSession
     private double RouteToThresholdNm(ArrivalInfo arrival, out bool known)
     {
         known = false;
-        if (LandingEnd(arrival) is not { } end || ctx.PilotPosition() is not { } here)
+        if (LandingEnd(arrival) is null || ctx.PilotPosition() is not { } here)
             return RouteRemainingNm();
-        var mine = GeoMath.DistanceM(here, end.Threshold);
-        var points = new List<GeoPoint> { here };
-        foreach (var f in ctx.Plan.Fixes)
-        {
-            if (!f.IsPseudo && GeoMath.DistanceM(f.Position, end.Threshold) < mine - 2 * Nm && GeoMath.DistanceM(f.Position, end.Threshold) > 1 * Nm)
-                points.Add(f.Position);
-        }
-        if (arrival.Procedure is { } a)
-        {
-            var legs = new List<ProcedureLeg>();
-            foreach (var t in a.Transitions)
-            {
-                if (t.Name == arrival.Transition)
-                    legs.AddRange(t.Legs);
-            }
-            legs.AddRange(a.FinalLegs);
-            var last = points[^1];
-            foreach (var leg in legs)
-            {
-                if (leg.FixIcao.Length == 0 || leg.FixIcao.StartsWith("RW", StringComparison.Ordinal))
-                    continue;
-                var d = GeoMath.DistanceM(leg.FixPosition, end.Threshold);
-                // Solo los que quedan por delante y más cerca del umbral que el último punto de la ruta.
-                if (d < mine - 1 * Nm && d < GeoMath.DistanceM(last, end.Threshold) + 3 * Nm && GeoMath.DistanceM(leg.FixPosition, last) > 0.5 * Nm)
-                {
-                    points.Add(leg.FixPosition);
-                    last = leg.FixPosition;
-                }
-            }
-        }
-        known = points.Count > 1;
-        points.Add(end.Threshold);
-        var total = 0.0;
-        for (var i = 1; i < points.Count; i++)
-            total += GeoMath.DistanceM(points[i - 1], points[i]);
-        return total / Nm;
+        // Por la ruta en orden, desde el tramo en que va (0.9.8): no por los fijos "más cerca del aeropuerto que el avión",
+        // que cortaba en diagonal cuando la ruta primero se aleja de la pista.
+        var route = OrderedRoute(arrival);
+        var next = NextRouteIndex(route, here, out _);
+        known = next < route.Count - 1; // le queda al menos un fijo antes del umbral
+        return RemainingAlong(route, next, here);
     }
 
     // ---------- Vigilancia ----------
@@ -386,7 +391,7 @@ public sealed partial class PilotSession
                 && fp is not { Established: true, AlongNm: <= 8 })
             {
                 if (lead.GapNm < SequenceOrbitNm && thrNm > 10 && thrNm <= SequenceMaxNm && altFt < arrival.Airport.ElevationFt + SequenceMaxAglFt
-                    && !_sequenceOrbitGiven)
+                    && !_sequenceOrbitGiven && _vector == VectorStage.None)
                 {
                     _sequenceOrbitGiven = true;
                     log?.Invoke(Tr.F("{0}: a {1:0.0} NM del {2} que aterriza antes: viraje de 360° por secuencia.", Callsign, lead.GapNm, lead.Type));
@@ -394,7 +399,11 @@ public sealed partial class PilotSession
                 }
                 if (lead.GapNm < SequenceGapNm && thrNm <= SequenceMaxNm && altFt < arrival.Airport.ElevationFt + SequenceMaxAglFt)
                 {
+                    // Nunca por debajo de lo que se asigna a esa altura y distancia: fuera de la final, más lento no; manda la carta.
+                    var floor = fp is { Established: true } ? 160 : MinAssignableKt(altFt, thrNm);
                     var slower = v > 180 + SpeedToleranceKt ? 180 : v > 160 + SpeedToleranceKt ? 160 : 0;
+                    if (slower > 0 && slower < floor)
+                        slower = v > floor + SpeedToleranceKt ? (int)floor : 0;
                     if (slower > 0 && (_speedKt ?? 999) > slower && (want is null || want > slower))
                         want = slower;
                 }
@@ -421,15 +430,20 @@ public sealed partial class PilotSession
         {
             var (required, available) = DescentMiles(arrival, altFt);
             var vs = ctx.VerticalSpeedFpm?.Invoke();
-            if (!_orbitGiven && available < required - OrbitShortNm && thrNm <= ApproachClearanceNm + 7)
+            // No si ya baja lo bastante rápido para llegar, ni enseguida de "acelere el descenso" (0.9.8, SCIE: DLH310 recibió
+            // el 360 26 s después del "expedite", con el piloto automático bajando bien; aterrizó sin problemas).
+            if (!_orbitGiven && available < required - OrbitShortNm && thrNm <= ApproachClearanceNm + 7
+                && !DescentRateMakesIt(arrival, altFt, vs, available) && !(nowS - _expediteAtS < ExpediteGraceS))
             {
                 _orbitGiven = true;
+                log?.Invoke(Tr.F("{0}: a {1:0} ft y {2:0} ft/min, {3:0.0} NM por delante (necesita {4:0.0}).", Callsign, altFt, vs ?? 0, available, required));
                 var right = fp is { CrossNm: >= 0 };
                 return [Orbit(station, right, nowS)];
             }
             if (!_expediteGiven && available < required - TooHighNm && (vs is null || vs > -2000) && _clearedFt is { } target && target < altFt - 1000)
             {
                 _expediteGiven = true;
+                _expediteAtS = nowS;
                 var level = LevelText(target, arrival.TransitionAltitudeFt);
                 return [FlightInstruction(station, "atc.expedite_descent", new() { ["level"] = level }, new ExpectedReadback(Callsign) { LevelFt = target },
                     "pilot.readback_expedite_descent", new() { ["level"] = level }, nowS)];

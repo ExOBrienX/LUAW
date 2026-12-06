@@ -395,12 +395,12 @@
                                                  SelectedItem="{Binding SelectedDepartureRunway}" IsEnabled="{Binding CanPickDepartureRunway}"
                                                  ItemTemplate="{StaticResource RunwayOptionTemplate}" />
                                         <TextBlock Text="{Binding DepartureRunwayHint}" Foreground="{StaticResource TextDim}" FontSize="12" TextWrapping="Wrap" />
-                                        <TextBlock Text="{app:T 'SID (nombres del simulador; selecciónala a mano en el MCDU)'}" Classes="label" Foreground="#7BE3A6" Margin="0,6,0,0" />
+                                        <TextBlock Text="{app:T 'SID (nombres del simulador; selecciónala a mano en el FMS)'}" Classes="label" Foreground="#7BE3A6" Margin="0,6,0,0" />
                                         <ComboBox ItemsSource="{Binding SidChoices}" SelectedItem="{Binding SelectedSid}" HorizontalAlignment="Stretch" />
                                         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasSidTransitions}">
                                             <TextBlock Classes="label" Text="{app:T 'Transición'}" VerticalAlignment="Center" />
                                             <ComboBox ItemsSource="{Binding SidTransitions}" SelectedItem="{Binding SelectedSidTransition}" MinWidth="140"
-                                                      ToolTip.Tip="{app:T 'Por dónde sale la SID a tu ruta (la de SimBrief viene marcada). Elígela también en el MCDU.'}" />
+                                                      ToolTip.Tip="{app:T 'Por dónde sale la SID a tu ruta (la de SimBrief viene marcada). Elígela también en el FMS.'}" />
                                         </StackPanel>
                                         <ItemsControl ItemsSource="{Binding SidWhy}" ItemTemplate="{StaticResource WhyTemplate}" />
                                         <TextBlock Classes="label" Text="{app:T 'Las demás'}" Margin="0,6,0,0" />
@@ -423,7 +423,7 @@
                                         <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasStarTransitions}">
                                             <TextBlock Classes="label" Text="{app:T 'Transición'}" VerticalAlignment="Center" />
                                             <ComboBox ItemsSource="{Binding StarTransitions}" SelectedItem="{Binding SelectedStarTransition}" MinWidth="140"
-                                                      ToolTip.Tip="{app:T 'Por dónde entra la STAR desde tu ruta (la de SimBrief viene marcada). Elígela también en el MCDU.'}" />
+                                                      ToolTip.Tip="{app:T 'Por dónde entra la STAR desde tu ruta (la de SimBrief viene marcada). Elígela también en el FMS.'}" />
                                         </StackPanel>
                                         <ItemsControl ItemsSource="{Binding StarWhy}" ItemTemplate="{StaticResource WhyTemplate}" />
                                         <TextBlock Classes="label" Text="{app:T 'Las demás'}" Margin="0,6,0,0" />
@@ -630,6 +630,8 @@
                             <StackPanel Spacing="10">
                                 <TextBlock Classes="h2" Text="{app:T 'Pistas y aerolíneas'}" />
                                 <TextBlock Text="{Binding ActiveRunwayText}" Foreground="{StaticResource Accent}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding DemandText}" Foreground="{StaticResource TextBody}" TextWrapping="Wrap" FontSize="12.5"
+                                           IsVisible="{Binding DemandText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                 <TextBlock Text="{Binding AirlineBreakdown}" TextWrapping="Wrap" Foreground="{StaticResource TextBody}" FontSize="12.5" />
                             </StackPanel>
                         </Border>

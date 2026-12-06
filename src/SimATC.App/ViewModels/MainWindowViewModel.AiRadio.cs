@@ -164,6 +164,11 @@ public sealed partial class MainWindowViewModel
             RadioLineKind.ArrivalFinal => phrases.Say("pilot.arrival_final", new Dictionary<string, string>(f) { ["station"] = tower?.Callsign ?? "" }),
             RadioLineKind.ContinueApproach => Say("atc.continue_approach"),
             RadioLineKind.ReadbackContinueApproach => Say("pilot.readback_continue_approach"),
+            // LAHSO (Detail = la pista antes de la que espera; JO 7110.65BB §3-10-5 b).
+            RadioLineKind.ClearedToLand when line.Detail is { Length: > 0 } hold => phrases.Say("atc.cleared_to_land_hold_short",
+                new Dictionary<string, string>(f) { ["hold_runway"] = hold }),
+            RadioLineKind.ReadbackClearedToLand when line.Detail is { Length: > 0 } hold2 => phrases.Say("pilot.readback_land_hold_short",
+                new Dictionary<string, string>(f) { ["hold_runway"] = hold2 }),
             RadioLineKind.ClearedToLand when Weather is { } lw => phrases.Say("atc.cleared_to_land",
                 new Dictionary<string, string>(f) { ["wind"] = AtcWords.Wind(lw.WindFromMagneticDeg, lw.WindKt, lw.GustKt, _settings.AtcLanguage) }),
             RadioLineKind.ClearedToLand => Say("atc.cleared_to_land_no_wind"),

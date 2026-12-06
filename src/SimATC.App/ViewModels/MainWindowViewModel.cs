@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -63,6 +63,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             if (_engine is { ActiveCount: > 0 } || Traffic.Count > _parked.Snapshot().Count || SelectedId is not null)
                 RefreshTraffic();
+            // Vigilante del motor (experimental 0.9.8): si un cuadro se traba, el log dice dónde.
+            if (_engine?.CheckStall(5) is { } stall)
+                Log(stall);
+            UpdateDemand();
         };
         _refresh.Start();
         InitShell();
@@ -224,6 +228,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         catch (Exception ex)
         {
             TrafficStatus = Tr.F("Error al poblar: {0}", ex.Message);
+            Log(Tr.F("Error al poblar: {0}", ex.ToString())); // con la traza: dónde falló
         }
         finally
         {
@@ -292,6 +297,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             var leg = _director?.ScheduleFor(p.ObjectId) is { } next ? _director.ScopeOf(airport.Icao, next.Destination)?.Nm ?? 0 : 0;
             var perf = AircraftPerformance.ForLeg(AircraftPerformance.For(model), leg);
             var flightId = callsign ?? p.Aircraft.TailNumber;
+            // ADR-202 (experimental 0.9.8): en automático con varias de salida, cada vuelo la suya (no por turno).
+            _lastDepartureChoice = null;
+            if (SelectedRunwayEnd == AutoRunway && DepartureEndFor(p, perf, occupied) is { Label: not null } own)
+                end = own;
             if (DepartureAgent.Plan(p.ObjectId, flightId, airport, _graph, p.Aircraft.ParkingIndex,
                     end.Runway, end.Primary, perf, DepartureTimings.Default, model.EngineCount, occupied) is null)
                 continue;
@@ -316,6 +325,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 agent.TypeDesignator = p.Aircraft.Type;
                 _engine.Add(agent);
                 _flights[objectId] = (p.Aircraft, end.Label, agent);
+                Log(_lastDepartureChoice is { } why
+                    ? Tr.F("{0}: pista de salida {1} ({2}).", flightId, end.Label, why)
+                    : Tr.F("{0}: pista de salida {1}.", flightId, end.Label));
                 if (SelectedId == p.ObjectId)
                     SelectedId = objectId; // el relevo cambia el ObjectId: el inspector sigue con el mismo avión
                 TrafficStatus = Tr.F("{0} ({1} {2}) sale de {3} hacia {4}.", flightId, p.Aircraft.Airline, p.Aircraft.Type, p.Aircraft.Parking.DisplayName, end.Label);
@@ -656,21 +668,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         };
     }
 
-    private (uint Id, HoldKind Hold, RunwayHold Detail, DateTime Since) _waitClock;
-
     /// <summary>
     /// El motivo de la espera del avión elegido con su tiempo: lo que falta si se sabe (estela, llegada) o cuánto lleva
-    /// esperando.
+    /// esperando. El motor lleva ese tiempo para cada avión desde que empezó la espera (no desde que se lo eligió).
     /// </summary>
     private string WaitWithTime(AgentSnapshot s)
     {
-        var now = DateTime.UtcNow;
-        if (_waitClock.Id != s.ObjectId || _waitClock.Hold != s.Hold || _waitClock.Detail != s.RunwayHold)
-            _waitClock = (s.ObjectId, s.Hold, s.RunwayHold, now);
         var text = HoldText(s);
         if (!double.IsNaN(s.HoldLeftS) && !double.IsInfinity(s.HoldLeftS))
             return Tr.F("{0} · faltan {1}", text, Clock(Math.Max(0, s.HoldLeftS)));
-        return Tr.F("{0} · esperando hace {1}", text, Clock((now - _waitClock.Since).TotalSeconds));
+        return Tr.F("{0} · esperando hace {1}", text, Clock(s.WaitingS));
     }
 
     private static string Clock(double seconds)

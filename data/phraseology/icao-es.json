@@ -375,6 +375,14 @@
       "ref": "Doc 4444 cap. 12 (texto en español)",
       "variants": [ "{callsign}, pista {runway}, autorizado a aterrizar" ]
     },
+    "atc.cleared_to_land_hold_short": {
+      "ref": "Doc 4444 cap. 12 (es): 'AUTORIZADO A ATERRIZAR' y 12.3.4.7 c) 'MANTENGA FUERA DE PISTA (número)'; REQUIREMENTS §8.3b",
+      "variants": [ "{callsign}, pista {runway}, autorizado a aterrizar, mantenga fuera de pista {hold_runway}" ]
+    },
+    "pilot.readback_land_hold_short": {
+      "ref": "Doc 4444 cap. 12 (es): 12.3.4.8 f) 'MANTENGO FUERA'",
+      "variants": [ "Pista {runway}, autorizado a aterrizar, mantengo fuera de pista {hold_runway}, {callsign}" ]
+    },
     "pilot.readback_land": {
       "ref": "Doc 4444 cap. 12 (colación de pista y autorización)",
       "variants": [ "Pista {runway}, autorizado a aterrizar, {callsign}" ]

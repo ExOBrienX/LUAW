@@ -85,6 +85,15 @@ public sealed partial class PilotSession
         log?.Invoke(Tr.F("{0}: nivel equivocado ({1:0} ft, autorizado {2:0} ft): el ATC lo corrige.", Callsign, altFt, cleared));
         if (dev > 0)
             return Descend(station, cleared, ta, nowS, approachDescent: false);
+        // Llegando y bajó de más (su FMS sigue la STAR): no se lo sube de vuelta, se le da el descenso a la altitud en que va
+        // (0.9.8, KATL: "ascienda a 14000" a 13 065 ft en plena bajada). Nunca debajo de la altitud inicial de la aproximación.
+        if (Phase == PilotPhase.Arrival && !_missedApproach && Arrival is { } arr && altFt > arr.ApproachAltitudeFt + 500)
+        {
+            // Ni debajo de una restricción "a o por encima de" de la STAR que tiene por delante: ahí sí se lo sube.
+            var target = Math.Max(Math.Max(arr.ApproachAltitudeFt, Math.Floor(altFt / 1000) * 1000), StarFloorAhead(arr));
+            if (target < cleared && target <= altFt + 200)
+                return Descend(station, target, ta, nowS, approachDescent: false);
+        }
         var level = LevelText(cleared, ta);
         return FlightInstruction(station, "atc.climb", new() { ["level"] = level }, new ExpectedReadback(Callsign) { LevelFt = cleared },
             "pilot.readback_climb", new() { ["level"] = level }, nowS);

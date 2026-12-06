@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using SimATC.Core.Airports;
 using SimATC.Core.Engine;
 using SimATC.Core.Fleet;
@@ -18,6 +18,11 @@ public sealed record DepartureSchedule(string Callsign, string Destination, Date
 /// <summary>Lo que el director necesita saber en cada vuelta (lo arma la app; todo son copias o datos de solo lectura).</summary>
 /// <param name="Airport">Aeropuerto cargado (donde están el piloto y el tráfico en tierra), o null.</param>
 /// <param name="ActiveRunway">Cabecera en uso para salir y aterrizar ("17R"), o null si aún no se sabe (sin viento).</param>
+/// <param name="KnownRunways">
+/// Pista de llegada conocida de otros aeropuertos (OACI → cabecera): la del METAR del destino del piloto o la última que usó
+/// un aeropuerto que fue el activo. Sin ella, la alineada con la del activo (0.9.8: SCIE con viento del norte recibía
+/// llegadas por la 20 copiando la 17 de SCEL, y SCEL por la 35L copiando la 02 de SCIE).
+/// </param>
 /// <param name="BusyStands">Puestos ocupados: estacionados, salidas en curso y llegadas que ya tienen puesto.</param>
 public sealed record DirectorContext(
     AirportData? Airport,
@@ -30,7 +35,9 @@ public sealed record DirectorContext(
     int Density,
     bool Departures = true,
     IReadOnlyList<string>? LandingRunways = null,
-    IReadOnlyList<string>? DepartureRunways = null);
+    IReadOnlyList<string>? DepartureRunways = null,
+    IReadOnlyList<Atc.HoldShortRule>? HoldShort = null,
+    IReadOnlyDictionary<string, string>? KnownRunways = null);
 
 /// <summary>
 /// Director del tráfico (etapas 6, 6b y 7, RF-12d; ADR-062): decide qué vuelos existen alrededor del piloto, sin preparar
@@ -340,8 +347,8 @@ public sealed class TrafficDirector
             if (allowed.Contains(f.Landing!.Ident, StringComparer.OrdinalIgnoreCase) || f.RemainingNm < 8
                 || f.Phase is FlightPhase.Final or FlightPhase.Flare or FlightPhase.Rollout or FlightPhase.GoAround)
                 continue;
-            var ident = LeastUsedLanding(allowed);
-            if (FlightPlanner.LandingFor(airport, ctx.Graph, ident, f.Category) is not { } landing)
+            var ident = LeastUsedLanding(allowed, airport, ctx, f.Category);
+            if (LandingAt(airport, ctx, ident, f.Category) is not { } landing)
                 continue;
             landing = TowardStand(airport, ctx, landing, f);
             var (path, _, _) = FlightPlanner.Arrival(airport, landing, f.Position, f.HeadingDeg);
@@ -372,7 +379,7 @@ public sealed class TrafficDirector
                     && f.Phase is FlightPhase.Cruise or FlightPhase.Descent && !f.ApproachCleared)
                 .OrderByDescending(f => f.RemainingNm).FirstOrDefault();
         }
-        if (move is null || FlightPlanner.LandingFor(airport, ctx.Graph, least, move.Category) is not { } to)
+        if (move is null || LandingAt(airport, ctx, least, move.Category) is not { } to)
             return;
         to = TowardStand(airport, ctx, to, move);
         var (newPath, _, _) = FlightPlanner.Arrival(airport, to, move.Position, move.HeadingDeg);
@@ -461,8 +468,8 @@ public sealed class TrafficDirector
             var stand = PickStand(ctx, airport, model, f.Airline);
             if (stand < 0)
                 continue;
-            var ident = near ? f.Landing!.Ident : LeastUsedLanding(allowed);
-            if (FlightPlanner.LandingFor(airport, ctx.Graph, ident, f.Category) is not { } landing)
+            var ident = near ? f.Landing!.Ident : LeastUsedLanding(allowed, airport, ctx, f.Category);
+            if (LandingAt(airport, ctx, ident, f.Category) is not { } landing)
                 continue;
             landing = landing.TowardSide(airport.Parkings[stand].Position, FlightPlanner.MinRolloutM(f.Category));
             if (ctx.Graph is { } exitGraph)
@@ -501,6 +508,42 @@ public sealed class TrafficDirector
                 best = r;
         }
         return best;
+    }
+
+    /// <summary>La de llegada con menos aviones entre las que sirven para esa categoría (LAHSO: no los que no caben antes del cruce).</summary>
+    private string LeastUsedLanding(IReadOnlyList<string> allowed, AirportData airport, DirectorContext ctx, PerformanceCategory category)
+    {
+        string? best = null;
+        foreach (var r in allowed)
+        {
+            if ((best is null || _arrivalsPerRunway.GetValueOrDefault(r) < _arrivalsPerRunway.GetValueOrDefault(best))
+                && (HoldShortFor(ctx, r) is null || LandingAt(airport, ctx, r, category) is not null))
+                best = r;
+        }
+        return best ?? LeastUsedLanding(allowed);
+    }
+
+    private static Atc.HoldShortRule? HoldShortFor(DirectorContext ctx, string ident)
+    {
+        if (ctx.HoldShort is not { Count: > 0 } rules)
+            return null;
+        foreach (var h in rules)
+        {
+            if (string.Equals(h.Ident, ident, StringComparison.OrdinalIgnoreCase))
+                return h;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Pista de aterrizaje en el aeropuerto activo; en una que espera antes de otra (LAHSO), solo con las salidas antes del
+    /// cruce, o null si esa categoría no alcanza a salir antes (AIM 4-3-11: el piloto puede rechazarla; aquí va a la otra).
+    /// </summary>
+    private static LandingRunway? LandingAt(AirportData airport, DirectorContext ctx, string ident, PerformanceCategory category)
+    {
+        if (FlightPlanner.LandingFor(airport, ctx.Graph, ident, category) is not { } l)
+            return null;
+        return HoldShortFor(ctx, ident) is { } h ? Atc.Lahso.Restrict(l, h.LimitM, FlightPlanner.MinRolloutM(category), h.HoldRunway) : l;
     }
 
     /// <summary>Vuelos en el aire ahora (posición y altitud), para no crear uno encima de otro.</summary>
@@ -546,6 +589,7 @@ public sealed class TrafficDirector
             TakeOverArrivals(airport, ctx, runway);
             _engine.ActiveAirportIcao = airport.Icao;
             var rate = HourlyRate(airport, ctx, routes.ArrivalsTo(airport.Icao).Count);
+            (ArrivalRateIcao, ArrivalRateNow) = (airport.Icao, rate);
             if (!_initialFillDone)
             {
                 if (_initialFillStart == DateTime.MinValue || _initialFillAirport != airport.Icao)
@@ -700,15 +744,18 @@ public sealed class TrafficDirector
     /// </summary>
     public const double RouteLegsPerDailyFlight = 4.5;
 
-    /// <summary>Suma de los factores horarios del día (5 h × 0,25 + 1,5 h × 0,6 + 16 h × 1 + 1,5 h × 0,5).</summary>
-    private const double DayWeight = 18.9;
+    /// <summary>
+    /// Suma de los factores horarios del día (<see cref="HourFactor"/>): 5 h × 0,25 + 1,5 h × 0,6 + 3 h × 1,2 + 6,5 h × 0,9 +
+    /// 4 h × 1,15 + 2,5 h × 0,8 + 1,5 h × 0,5. Con la curva con picos (ADR-209) el total del día queda como antes (18,9).
+    /// </summary>
+    private const double DayWeight = 18.95;
 
     /// <summary>
-    /// Llegadas por hora que caben en una pista sin esperas (ADR-129: 14; ADR-145: 20). Con 5 NM de separación a 160 kt caben
-    /// ~28 y el flujo no llega parejo; el Headless kewr-busy descargó 30 por hora por una pista sin esperas, así que 20 deja
-    /// margen. Con 30 por pista, Barajas pedía 60 por hora y casi todas terminaban en espera. APROXIMADO.
+    /// Llegadas por hora que caben en una pista sin esperas, en Promedio (ADR-129: 14; ADR-145: 20; ADR-209: 26). Es el 80 % de
+    /// lo medido en el Headless con el rodaje de la 0.9.8 (36 por hora por la 09 de KMIA en `kmia-even`, sin esperas ni motor
+    /// y al aire; el reparto cuenta 32, ADR-206). En Alto (125 %) se llega a esos 32: la hora punta. APROXIMADO.
     /// </summary>
-    public const double ArrivalsPerRunwayHour = 20;
+    public const double ArrivalsPerRunwayHour = 26;
 
     /// <summary>
     /// Tope de llegadas por hora en una pista mixta, con cualquier nivel de tráfico (ADR-185): cada llegada deja ~7 NM para una
@@ -718,14 +765,40 @@ public sealed class TrafficDirector
     public const double MixedArrivalsPerRunwayHour = 20;
 
     /// <summary>
-    /// "Promedio bajo" (pedido de Marco, ADR-130: 0,6; ADR-145: 0,8, con la segunda pista abierta ya no hay esperas): de las
-    /// llegadas por hora que dan los horarios reales se pone esta parte.
-    /// Con más, llegan desincronizadas y terminan en espera; un cielo con menos aviones y sin esperas se ve más real. APROXIMADO.
+    /// Pistas de llegada que cuenta el tope de demanda (experimental 0.9.8; antes 2): los aeropuertos más grandes aterrizan
+    /// por 3 o 4 a la vez. La demanda sigue saliendo de los horarios reales.
     /// </summary>
-    public const double LowAverage = 0.8;
+    public const int MaxArrivalRunways = 4;
+
+    /// <summary>
+    /// Parte de las llegadas por hora de los horarios reales que se pone en Promedio (ADR-130: 0,6; ADR-145: 0,8; ADR-209: 1,
+    /// pedido de Marco: Promedio = una hora normal real). El tope por pistas ya evita las esperas. APROXIMADO.
+    /// </summary>
+    public const double LowAverage = 1.0;
 
     /// <summary>Llegadas en camino a la vez, como parte de las de una hora (las que caben en ~40 minutos de vuelo). APROXIMADO.</summary>
     public const double InboundShare = 0.65;
+
+    /// <summary>
+    /// Parte del tráfico de la hora punta según la hora local aproximada (por la longitud): de madrugada poco, de día todo.
+    /// La usan las llegadas al aeropuerto y, desde la experimental 0.9.8, los vuelos de paso de la zona (de noche en KMIA
+    /// había 7 llegadas por hora pero los de paso a KFLL seguían como de día). APROXIMADO.
+    /// </summary>
+    public static double HourFactor(DateTime utcNow, double lonDeg)
+    {
+        var localHour = (utcNow.Hour + utcNow.Minute / 60.0 + lonDeg / 15 + 24) % 24;
+        // Curva del día con los dos picos de un aeropuerto (ADR-209): mañana y tarde. Antes era pareja de 06:30 a 22:30.
+        return localHour switch
+        {
+            < 5 => 0.25,
+            < 6.5 => 0.6,
+            < 9.5 => 1.2,
+            < 16 => 0.9,
+            < 20 => 1.15,
+            < 22.5 => 0.8,
+            _ => 0.5,
+        };
+    }
 
     /// <summary>
     /// Llegadas por hora del aeropuerto (y otras tantas salidas), ADR-088: según cuántos vuelos diarios reales tiene (la base
@@ -737,34 +810,29 @@ public sealed class TrafficDirector
     {
         var gates = airport.Parkings.Count(p => p.Type is ParkingType.GateSmall or ParkingType.GateMedium or ParkingType.GateHeavy
             or ParkingType.GateExtra);
-        var localHour = (ctx.UtcNow.Hour + ctx.UtcNow.Minute / 60.0 + airport.Reference.LonDeg / 15 + 24) % 24;
-        var factor = localHour switch
-        {
-            < 5 => 0.25,
-            < 6.5 => 0.6,
-            < 22.5 => 1,
-            _ => 0.5,
-        };
+        var factor = HourFactor(ctx.UtcNow, airport.Reference.LonDeg);
         double peak;
         if (routeLegsIn > 0)
         {
             // Pistas cruzadas o paralelas cercanas no suman capacidad completa: como mucho, dos pistas de llegadas.
             // Por pista de llegada realmente en uso (ADR-131): una, o dos con las paralelas abiertas. Antes contaba las pistas
             // del aeropuerto, y con una sola para aterrizar (Kuala Lumpur, Newark en el lote) el tope de dos la saturaba.
-            var runways = Math.Clamp(ctx.LandingRunways?.Count ?? 1, 1, Math.Clamp(Atc.ActiveRunwaySelector.AirlineRunwayCount(airport), 1, 2));
+            var runways = Math.Clamp(ctx.LandingRunways?.Count ?? 1, 1, Math.Clamp(Atc.ActiveRunwaySelector.AirlineRunwayCount(airport), 1, MaxArrivalRunways));
             var cap = Math.Min(ArrivalsPerRunwayHour * runways, Math.Max(2, gates * 0.6));
-            peak = Math.Clamp(routeLegsIn / RouteLegsPerDailyFlight / DayWeight * LowAverage, 0.5, cap);
+            // El tope de pistas y puestos se alcanza en la hora punta del día (ADR-209): la curva lo escala igual que a la demanda,
+            // así de madrugada también hay poco donde manda el tope. Alto (125 %) llega a la capacidad medida de cada pista.
+            peak = Math.Clamp(routeLegsIn / RouteLegsPerDailyFlight / DayWeight * LowAverage, 0.5, cap / PeakHourFactor) * factor;
         }
         else
         {
-            peak = Math.Clamp(gates * 0.25 * LowAverage, 1, 12);
+            peak = Math.Clamp(gates * 0.25 * LowAverage, 1, 12) * factor;
         }
-        var rate = peak * factor * Math.Clamp(ctx.Density, 0, 300) / 100.0;
+        var rate = peak * Math.Clamp(ctx.Density, 0, 300) / 100.0;
         // ADR-185 (EGKK en Alto: 30 por hora a una pista mixta, 7 en espera y 8 movimientos en 30 min): si todas las pistas de
         // llegada también son de salida, la densidad no pide más de lo que caben con un hueco para una salida entre dos llegadas.
         if (ctx.LandingRunways is { Count: > 0 } land && ctx.DepartureRunways is { Count: > 0 } dep
             && land.All(r => dep.Contains(r, StringComparer.OrdinalIgnoreCase)))
-            rate = Math.Min(rate, MixedArrivalsPerRunwayHour * Math.Min(land.Count, 2));
+            rate = Math.Min(rate, MixedArrivalsPerRunwayHour * Math.Min(land.Count, MaxArrivalRunways));
         return rate;
     }
 
@@ -774,7 +842,7 @@ public sealed class TrafficDirector
         // Con las pistas de llegada que el aeropuerto PUEDE abrir (hasta dos), no con la que está en uso: si no, la demanda
         // salía con el tope de una pista, el reparto veía poca demanda y dejaba una sola pista mixta, que a su vez topaba la
         // demanda (KEWR 2026-11-15: 12 llegadas por hora a las 18 Z, con 35-40 reales).
-        var potential = new string[Math.Clamp(Atc.ActiveRunwaySelector.AirlineRunwayCount(airport), 1, 2)];
+        var potential = new string[Math.Clamp(Atc.ActiveRunwaySelector.AirlineRunwayCount(airport), 1, MaxArrivalRunways)];
         var ctx = new DirectorContext(airport, null, null, airport.Reference, Now(), [], new HashSet<int>(), density)
         {
             LandingRunways = potential,
@@ -803,6 +871,15 @@ public sealed class TrafficDirector
 
     private DateTime _lastMeterLog;
 
+    /// <summary>Llegadas por hora que el director programa ahora en el aeropuerto activo (con su curva del día y el tope).</summary>
+    public double ArrivalRateNow { get; private set; }
+
+    /// <summary>De qué aeropuerto es <see cref="ArrivalRateNow"/>.</summary>
+    public string? ArrivalRateIcao { get; private set; }
+
+    /// <summary>Llegadas que vienen a ese aeropuerto (en el motor o por entrar) y cuántas están en espera.</summary>
+    public (int Inbound, int Holding) Inbound(string icao) => InboundTo(icao);
+
     /// <summary>Cuántas llegadas vienen a ese aeropuerto (en el motor o por entrar) y cuántas de ellas están en espera.</summary>
     private (int Inbound, int Holding) InboundTo(string icao)
     {
@@ -824,6 +901,12 @@ public sealed class TrafficDirector
 
     // --- Llegadas al aeropuerto cargado (etapa 7) ---
 
+    /// <summary>Factor de la hora punta de <see cref="HourFactor"/>: en ella la demanda llega al tope de pistas y puestos.</summary>
+    public const double PeakHourFactor = 1.2;
+
+    /// <summary>Segundos por vuelta para crear las llegadas iniciales (ADR-209).</summary>
+    public const double InitialBudgetS = 8;
+
     /// <summary>Al empezar: llegadas ya en camino, repartidas entre 35 y 170 NM por su ruta (≈ 40 min de llegadas).</summary>
     private async Task InitialArrivalsAsync(DirectorContext ctx, WorldRoutes routes, AirportData airport, string runway, double rate,
         CancellationToken ct)
@@ -843,7 +926,9 @@ public sealed class TrafficDirector
         // Un lugar solo se gasta si se llenó o si no había nada que esperar (ADR-165): antes se gastaban todos en la primera
         // vuelta aunque los datos de los vuelos todavía se estuvieran leyendo, y el cielo quedaba vacío.
         var budget = System.Diagnostics.Stopwatch.StartNew();
-        for (var i = 0; i < _initialSlots.Count && created < wanted && budget.Elapsed.TotalSeconds < 30; i++)
+        // Hasta 8 s por vuelta (ADR-209; antes 30): con la hora punta hay más llegadas iniciales y, si las rutas tardan, el
+        // director quedaba parado. Los lugares que no alcanza a llenar siguen en las vueltas siguientes.
+        for (var i = 0; i < _initialSlots.Count && created < wanted && budget.Elapsed.TotalSeconds < InitialBudgetS; i++)
         {
             if (double.IsNaN(_initialSlots[i]))
                 continue;
@@ -968,7 +1053,7 @@ public sealed class TrafficDirector
         ResolvedRoute? route = null;
         foreach (var ident in ctx.LandingRunways is { Count: > 0 } ends ? ends : [runway])
         {
-            if (FlightPlanner.LandingFor(airport, ctx.Graph, ident, category) is not { } l)
+            if (LandingAt(airport, ctx, ident, category) is not { } l)
                 continue;
             var e = new FlightEnds(leg.Origin, origin.Position, origin.ElevationFt, originData, DepartureRunwayFor(originData, ctx),
                 airport.Icao, airport.Reference, airport.ElevationFt, airport, l);
@@ -1103,7 +1188,26 @@ public sealed class TrafficDirector
 
     /// <summary>Pista de salida de un aeropuerto: la en uso si es el cargado; si no, la más alineada con ella (viento de la zona).</summary>
     private static string? DepartureRunwayFor(AirportData? a, DirectorContext ctx) =>
-        a is null ? null : a.Icao == ctx.Airport?.Icao ? ctx.ActiveRunway : RunwayAlignedWith(a, ctx, ctx.ActiveRunway);
+        a is null ? null : a.Icao == ctx.Airport?.Icao ? ctx.ActiveRunway : RemoteRunway(a, ctx, ctx.ActiveRunway);
+
+    /// <summary>Pista de otro aeropuerto (no el activo): la conocida o, si no, la alineada con <paramref name="reference"/>.</summary>
+    internal static string? RemoteRunway(AirportData a, DirectorContext ctx, string? reference) =>
+        KnownRunway(a, ctx) ?? RunwayAlignedWith(a, ctx, reference);
+
+    /// <summary>La pista conocida de otro aeropuerto (<see cref="DirectorContext.KnownRunways"/>), si existe en sus datos.</summary>
+    private static string? KnownRunway(AirportData a, DirectorContext ctx)
+    {
+        if (ctx.KnownRunways is null || !ctx.KnownRunways.TryGetValue(a.Icao, out var ident))
+            return null;
+        foreach (var r in a.Runways)
+        {
+            if (string.Equals(r.Primary.Ident, ident, StringComparison.OrdinalIgnoreCase))
+                return r.Primary.Ident;
+            if (string.Equals(r.Secondary.Ident, ident, StringComparison.OrdinalIgnoreCase))
+                return r.Secondary.Ident;
+        }
+        return null;
+    }
 
     /// <summary>
     /// La cabecera de <paramref name="a"/> más alineada con <paramref name="reference"/> del aeropuerto cargado (APROXIMADO: el
@@ -1148,10 +1252,11 @@ public sealed class TrafficDirector
         LandingRunway? landing = null;
         if (d is not null)
         {
-            var ident = d.Icao == ctx.Airport?.Icao && ctx.LandingRunways is { Count: > 0 } ends ? LeastUsedLanding(ends)
-                : RunwayAlignedWith(d, ctx, ctx.LandingRunways is { Count: > 0 } le ? le[0] : ctx.ActiveRunway);
+            var active = d.Icao == ctx.Airport?.Icao;
+            var ident = active && ctx.LandingRunways is { Count: > 0 } ends ? LeastUsedLanding(ends, d, ctx, category)
+                : RemoteRunway(d, ctx, ctx.LandingRunways is { Count: > 0 } le ? le[0] : ctx.ActiveRunway);
             if (ident is not null)
-                landing = FlightPlanner.LandingFor(d, d.Icao == ctx.Airport?.Icao ? ctx.Graph : null, ident, category);
+                landing = active ? LandingAt(d, ctx, ident, category) : FlightPlanner.LandingFor(d, null, ident, category);
         }
         return new FlightEnds(leg.Origin, origin.Position, origin.ElevationFt, o, departureRunway ?? DepartureRunwayFor(o, ctx),
             leg.Destination, dest.Position, dest.ElevationFt, d, landing);
@@ -1515,6 +1620,10 @@ public sealed class TrafficDirector
         return (scope, GeoMath.DistanceM(o.Position, d.Position) / Nm);
     }
 
+    /// <summary>Rumbo verdadero inicial de un aeropuerto a otro (pista de salida, ADR-202), o null si falta alguno.</summary>
+    public double? BearingTo(string from, string to) =>
+        _airports.Find(from) is { } o && _airports.Find(to) is { } d ? GeoMath.InitialBearingDeg(o.Position, d.Position) : null;
+
     public WorldLeg? LegFor(string callsign) => _active.TryGetValue(callsign, out var f) ? f.Leg : null;
 
     /// <summary>El vuelo y la hora de salida de un estacionado, o null si todavía no tiene.</summary>
@@ -1733,7 +1842,10 @@ public sealed class TrafficDirector
     private async Task FillWindowAsync(DirectorContext ctx, CancellationToken ct)
     {
         var budget = System.Diagnostics.Stopwatch.StartNew();
-        var target = (int)Math.Round(Math.Clamp(ctx.Density, 0, 300) / 100.0 * 12);
+        // Los de paso, con la misma hora del día que las llegadas (experimental 0.9.8); al menos 2 para que el cielo no quede vacío.
+        var target = (int)Math.Round(Math.Clamp(ctx.Density, 0, 300) / 100.0 * 12 * HourFactor(ctx.UtcNow, ctx.Pilot.LonDeg));
+        if (ctx.Density > 0)
+            target = Math.Max(target, 2);
         // Primero los que esperaban su ruta (ADR-165).
         for (var i = 0; i < _passingQueue.Count && _window < target; i++)
         {

@@ -222,6 +222,60 @@ public class AirborneAgentTests
     }
 
     /// <summary>
+    /// Espera cerca de la pista (KMIA 2026-12-02, ETH3518 sobre BILZZ): baja en la espera a la altitud que su descenso pide en
+    /// el fijo, así al salir entra a la final sin motor y al aire por ir alto.
+    /// </summary>
+    [Fact]
+    public void A_hold_close_to_the_runway_descends_to_the_fix_altitude_and_lands_without_going_around()
+    {
+        var l = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17R", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l, North);
+        var a = new AirborneAgent("LAN205", "LAN", "A320", "SCDA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, GeoMath.InitialBearingDeg(North, Scel.Value.Reference), 420, 0, 35_000, l) { LandingCleared = true, ControlledArrival = true };
+        for (var t = 0.0; t < 3600 && a.RemainingNm > 18; t += 0.1)
+            a.Step(0.1);
+        var entryFt = a.AltitudeFt;
+        a.Hold();
+        Assert.Equal(FlightPhase.Holding, a.Phase);
+        Assert.True(a.HoldAltitudeFt <= entryFt, $"espera a {a.HoldAltitudeFt:0} ft, entró a {entryFt:0} ft");
+        for (var t = 0.0; t < 8 * 60; t += 0.1)
+            a.Step(0.1);
+        Assert.True(a.AltitudeFt <= a.HoldAltitudeFt + 150, $"{a.AltitudeFt:0} ft en la espera a {a.HoldAltitudeFt:0} ft");
+        a.ResumeFromHolding();
+        for (var t = 0.0; t < 3600 && a.Phase != FlightPhase.Landed; t += 0.1)
+            a.Step(0.1);
+        Assert.Equal(FlightPhase.Landed, a.Phase);
+        Assert.Equal(0, a.GoArounds);
+    }
+
+    /// <summary>
+    /// ADR-213 (LAE2864, KMIA): quien entra a la espera muy arriba de su altitud no sale hasta haber bajado; si no, llega
+    /// alto a la final y hace motor y al aire.
+    /// </summary>
+    [Fact]
+    public void A_high_hold_is_not_left_until_it_has_descended()
+    {
+        var l = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17R", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l, North);
+        // Empieza a ~25 NM de la pista y a 25 000 ft: muy alto para su perfil, como LAE2864.
+        var k = 0;
+        while (k + 1 < path.Count && path[k].RemainingM > 25 * 1852)
+            k++;
+        var start = path[k].Position;
+        var a = new AirborneAgent("LAN205", "LAN", "A320", "SCDA", "SCEL", null, PerformanceCategory.MediumJet, path, start,
+            25_000, GeoMath.InitialBearingDeg(start, Scel.Value.Reference), 300, 0, 35_000, l) { LandingCleared = true, ControlledArrival = true };
+        a.Step(0.1);
+        a.Hold();
+        Assert.True(a.AltitudeFt > a.HoldAltitudeFt + AirborneAgent.HoldExitMarginFt, $"{a.AltitudeFt:0} ft, espera a {a.HoldAltitudeFt:0} ft");
+        Assert.False(a.HoldDescended);
+        var t2 = 0.0;
+        for (; t2 < 30 * 60 && !a.HoldDescended; t2 += 0.1)
+            a.Step(0.1);
+        Assert.True(a.HoldDescended, $"{a.AltitudeFt:0} ft tras {t2 / 60:0} min, espera a {a.HoldAltitudeFt:0} ft");
+        Assert.Equal(FlightPhase.Holding, a.Phase);
+    }
+
+    /// <summary>
     /// Espera en circuito (ADR-076, pedido de Marco): sobre el próximo fijo de la ruta, virajes a la derecha y alejamiento
     /// de 1 min; se queda cerca del fijo, vuelve a pasar sobre él y al salir sigue su ruta hasta aterrizar.
     /// </summary>
@@ -482,6 +536,31 @@ public class AirborneAgentTests
         Assert.Equal(FlightPhase.Finished, a.Phase);
         Assert.True(climbed < 50, $"subió {climbed:0} ft cerca de la pista");
         Assert.True(a.AltitudeFt < l17L.ElevationFt + 200, $"terminó a {a.AltitudeFt:0} ft");
+    }
+
+    /// <summary>
+    /// 0.9.8 (SCIE, log de Marco): un vuelo creado cuando su destino no era el activo (marcado para aterrizar sin ATC) y adoptado
+    /// después, cuando el piloto llegó a ese aeropuerto, termina como llegada controlada (rueda a su puesto): antes desaparecía
+    /// al aterrizar.
+    /// </summary>
+    [Fact]
+    public void An_adopted_flight_no_longer_lands_without_atc()
+    {
+        var l17L = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17L", PerformanceCategory.MediumJet)!;
+        var (path, _, _) = FlightPlanner.Arrival(Scel.Value, l17L, North);
+        var a = new AirborneAgent("LAN302", "LAN", "A320", "SCFA", "SCEL", null, PerformanceCategory.MediumJet, path, North,
+            25_000, 180, 420, 0, 35_000, l17L);
+        a.LandWithoutAtc();
+        Assert.True(a.LandsWithoutAtc);
+        for (var t = 0.0; t < 3 * 3600 && a.RemainingNm > 8; t += 0.1)
+            a.Step(0.1);
+        Assert.True(a.AdoptOnFinal(l17L, stand: 4));
+        Assert.False(a.LandsWithoutAtc);
+        // Aterriza como llegada controlada: queda en Landed (el motor arma el rodaje), no Finished (se quitaba).
+        a.LandingCleared = true;
+        for (var t = 0.0; t < 3600 && a.Phase is not (FlightPhase.Landed or FlightPhase.Finished); t += 0.1)
+            a.Step(0.1);
+        Assert.Equal(FlightPhase.Landed, a.Phase);
     }
 
     /// <summary>

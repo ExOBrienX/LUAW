@@ -99,10 +99,18 @@ public sealed partial class PilotSession
     /// "¿Estoy autorizado?", "sigo esperando", "confirme": el ATC dice qué tiene vigente. Con una colación pendiente, repite
     /// esa instrucción; si no, según la fase (y reevaluando lo que estaba en espera).
     /// </summary>
+    /// <summary>Una instrucción dicha hace menos que esto (s) no se repite por un "confirme": se cruzaron en la frecuencia.</summary>
+    public const double ConfirmRepeatAfterS = 15;
+
     private IReadOnlyList<AtcTransmission> ConfirmStatus(AtcStation station, double nowS)
     {
         if (_expected is not null && _lastInstruction is { } pending && pending.Station.Role == station.Role)
+        {
+            // Recién dicha (se cruzaron): no se repite (0.9.8, SCEL: "autorizado a despegar" dos veces en 10 s).
+            if (nowS - _instructionAtS < ConfirmRepeatAfterS)
+                return [];
             return [Repeat(pending, nowS)];
+        }
         switch (Phase)
         {
             case PilotPhase.Parked:

@@ -1,4 +1,4 @@
-using SimATC.Core.Airports;
+﻿using SimATC.Core.Airports;
 
 namespace SimATC.Core.Traffic;
 
@@ -56,7 +56,7 @@ public sealed record TrafficPreset(
     {
         TrafficLevel.Low => new(0.25, 0.25, 0.25, 0.25, 0.15, 0.10, 30, 3, 8, 50),
         TrafficLevel.Medium => new(0.45, 0.45, 0.40, 0.40, 0.30, 0.20, 60, 6, 15, 100),
-        TrafficLevel.High => new(0.70, 0.70, 0.65, 0.60, 0.50, 0.35, 120, 12, 25, 150),
+        TrafficLevel.High => new(0.70, 0.70, 0.65, 0.60, 0.50, 0.35, 120, 12, 25, 125), // ADR-209: la hora punta real
         TrafficLevel.Average => new(0.55, 0.60, 0.50, 0.50, 0.35, 0.30, 90, 10, 15, 100),
         // Personalizado: todos los tipos llenos hasta la cantidad pedida (el reparto entre tipos es proporcional).
         _ => new(1, 1, 1, 1, 1, 0.30, Math.Clamp(customCount, 0, MaxParkedEver), 10, Math.Clamp(customMaxAir, 0, 40), Math.Clamp(customDensity, 0, 300)),

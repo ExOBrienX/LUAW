@@ -129,7 +129,10 @@ public sealed partial class MainWindowViewModel
         var elapsed = _destUpdatedUtc == default ? 0 : (now - _destUpdatedUtc).TotalSeconds;
         _destUpdatedUtc = now;
         _destSelector.Planned = _settings.UsePlanRunways ? Plan?.Destination.PlannedRunway : null; // viento calmo (ADR-127)
-        if (_destSelector.Update(m.WindFromTrueDeg ?? 0, m.WindVariable ? 0 : m.WindKt, elapsed) && _destSelector.Current is { } cur)
+        var changed = _destSelector.Update(m.WindFromTrueDeg ?? 0, m.WindVariable ? 0 : m.WindKt, elapsed);
+        if (_destSelector.Current is { Ends.Count: > 0 } known)
+            _knownRunways[dest.Icao] = known.Ends[0]; // el tráfico IA hacia el destino aterriza por la misma (0.9.8, SCIE)
+        if (changed && _destSelector.Current is { } cur)
         {
             Log(Tr.F("Pista en uso {0} (METAR): {1} ({2}).", dest.Icao, cur.Label, cur.Reason));
             _requestedRunway = null; // la pedida antes podía quedar con viento de cola

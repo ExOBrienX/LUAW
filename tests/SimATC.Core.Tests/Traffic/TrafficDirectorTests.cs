@@ -1,4 +1,4 @@
-using SimATC.Core.Airports;
+﻿using SimATC.Core.Airports;
 using SimATC.Core.Atc;
 using SimATC.Core.Engine;
 using SimATC.Core.Fleet;
@@ -11,7 +11,13 @@ using SimATC.Core.World;
 
 namespace SimATC.Core.Tests.Traffic;
 
+/// <summary>El director arma rutas en segundo plano: con la CPU llena de otros tests en paralelo, una hora de tráfico no alcanza
+/// a estacionar. Corre solo, al final (0.9.8).</summary>
+[CollectionDefinition("Director", DisableParallelization = true)]
+public sealed class DirectorCollection;
+
 /// <summary>Tráfico automático completo (etapas 6, 6b y 7) en SCEL con la base mundial real, sin simulador.</summary>
+[Collection("Director")]
 public class TrafficDirectorTests
 {
     private static readonly string DataDir = Path.Combine(AppContext.BaseDirectory, "Data");
@@ -43,10 +49,10 @@ public class TrafficDirectorTests
             [], new HashSet<int>(), 100);
         var scel = TrafficDirector.HourlyRate(Scel.Value, Ctx(Scel.Value, 16), routes.ArrivalsTo("SCEL").Count);
         var small = TrafficDirector.HourlyRate(scie, Ctx(scie, 16), routes.ArrivalsTo("SCIE").Count);
-        // Promedio (ADR-145): 0,8 de lo que dan los horarios, y nunca más de 20 por pista ni de 40 en total (dos pistas).
+        // Promedio (ADR-209): la hora normal de los horarios, y nunca más del tope por pista (26) ni de dos pistas.
         Assert.InRange(scel, 9, 20);
         Assert.InRange(small, 0.5, 3);
-        Assert.True(TrafficDirector.ArrivalsPerRunwayHour * 2 <= 40);
+        Assert.True(TrafficDirector.ArrivalsPerRunwayHour * 2 <= 52);
         // De madrugada (≈ 03:00 local), un cuarto.
         Assert.InRange(TrafficDirector.HourlyRate(Scel.Value, Ctx(Scel.Value, 8), routes.ArrivalsTo("SCEL").Count), scel * 0.2, scel * 0.3);
     }
@@ -254,16 +260,26 @@ public class TrafficDirectorTests
             new DateTime(2026, 11, 6, 16, 0, 0, DateTimeKind.Utc), [], new HashSet<int>(), 100) { LandingRunways = landing };
         var one = TrafficDirector.HourlyRate(Scel.Value, Ctx(null), 100_000);
         var two = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L", "17R"]), 100_000);
-        Assert.Equal(TrafficDirector.ArrivalsPerRunwayHour, one, 3);
-        // Con dos pistas sube, hasta el tope de puestos (60 % de las puertas de SCEL).
-        Assert.True(two > one * 1.15, $"una pista {one:0.0}, dos {two:0.0}");
-        Assert.True(two <= TrafficDirector.ArrivalsPerRunwayHour * 2);
+        // Tope de puestos: 60 % de las puertas de SCEL (ADR-209: con 26 por pista, en SCEL manda este).
+        // El tope se alcanza en la hora punta; a las 11 locales, en la parte de la curva (ADR-209).
+        var gateCap = ScelGates() * 0.6;
+        var hour = HourShare();
+        Assert.Equal(Math.Min(TrafficDirector.ArrivalsPerRunwayHour, gateCap) * hour, one, 3);
+        Assert.Equal(Math.Min(TrafficDirector.ArrivalsPerRunwayHour * 2, gateCap) * hour, two, 3);
+        Assert.True(two >= one);
     }
 
     /// <summary>
     /// ADR-185 (EGKK en Alto): una pista mixta no recibe más llegadas por hora que las que caben dejando hueco a las salidas,
     /// con cualquier densidad; una pista solo de llegadas sigue como antes.
     /// </summary>
+    /// <summary>Parte del tope a las 16 Z en SCEL (≈ 11 locales) frente a la hora punta.</summary>
+    private static double HourShare() =>
+        TrafficDirector.HourFactor(new DateTime(2026, 11, 6, 16, 0, 0, DateTimeKind.Utc), Scel.Value.Reference.LonDeg) / TrafficDirector.PeakHourFactor;
+
+    private static int ScelGates() => Scel.Value.Parkings.Count(p => p.Type is ParkingType.GateSmall or ParkingType.GateMedium
+        or ParkingType.GateHeavy or ParkingType.GateExtra);
+
     [Fact]
     public void A_mixed_runway_caps_arrivals_at_high_density()
     {
@@ -272,11 +288,28 @@ public class TrafficDirectorTests
         {
             LandingRunways = ["17L"], DepartureRunways = departures,
         };
-        var mixedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L"], 150), 100_000);
-        var segregatedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17R"], 150), 100_000);
+        var mixedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L"], 125), 100_000);
+        var segregatedHigh = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17R"], 125), 100_000);
         var mixedAverage = TrafficDirector.HourlyRate(Scel.Value, Ctx(["17L"], 100), 100_000);
-        Assert.Equal(TrafficDirector.MixedArrivalsPerRunwayHour, mixedHigh, 3);
-        Assert.Equal(TrafficDirector.ArrivalsPerRunwayHour * 1.5, segregatedHigh, 3);
-        Assert.Equal(TrafficDirector.ArrivalsPerRunwayHour, mixedAverage, 3); // Promedio no cambia
+        Assert.Equal(Math.Min(TrafficDirector.MixedArrivalsPerRunwayHour, Math.Min(TrafficDirector.ArrivalsPerRunwayHour, ScelGates() * 0.6) * HourShare() * 1.25), mixedHigh, 3);
+        Assert.Equal(Math.Min(TrafficDirector.ArrivalsPerRunwayHour, ScelGates() * 0.6) * HourShare() * 1.25, segregatedHigh, 3);
+        Assert.Equal(Math.Min(TrafficDirector.MixedArrivalsPerRunwayHour, Math.Min(TrafficDirector.ArrivalsPerRunwayHour, ScelGates() * 0.6) * HourShare()), mixedAverage, 3);
+    }
+
+    /// <summary>
+    /// 0.9.8 (log de Marco, SCEL → SCIE): otro aeropuerto aterriza por su pista conocida (METAR del destino o la última que usó
+    /// cuando era el activo), no por la alineada con la del activo: SCIE recibía llegadas por la 20 copiando la 17L de SCEL.
+    /// </summary>
+    [Fact]
+    public void Another_airport_uses_its_known_runway_instead_of_the_one_aligned_with_the_active()
+    {
+        var scie = SimAirports.Load("SCIE.json");
+        var now = new DateTime(2026, 12, 5, 21, 0, 0, DateTimeKind.Utc);
+        var ctx = new DirectorContext(Scel.Value, null, "17L", Scel.Value.Reference, now, [], new HashSet<int>(), 100);
+        Assert.Equal("20", TrafficDirector.RemoteRunway(scie, ctx, "17L")); // sin nada conocido: la alineada (como antes)
+        var known = ctx with { KnownRunways = new Dictionary<string, string> { ["SCIE"] = "02" } };
+        Assert.Equal("02", TrafficDirector.RemoteRunway(scie, known, "17L"));
+        // Una cabecera que no existe en sus datos no sirve: vuelve a la alineada.
+        Assert.Equal("20", TrafficDirector.RemoteRunway(scie, ctx with { KnownRunways = new Dictionary<string, string> { ["SCIE"] = "09" } }, "17L"));
     }
 }

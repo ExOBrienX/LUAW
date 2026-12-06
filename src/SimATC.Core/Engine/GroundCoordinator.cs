@@ -1,4 +1,4 @@
-using SimATC.Core.Airports;
+﻿using SimATC.Core.Airports;
 using SimATC.Core.Atc;
 using SimATC.Core.Fleet;
 using SimATC.Core.Geo;
@@ -65,6 +65,13 @@ public sealed class GroundCoordinator
     public const double OncomingLookM = 300;
     /// <summary>Distancia mínima entre la referencia del que espera un cruce y la ruta de quien lo cruza (m).</summary>
     public const double CrossingClearanceM = 45;
+
+    /// <summary>
+    /// Uno que rueda hacia el cruce más cerca que esto (m) no se pasa por alto al librar una pista (KLAX: a 384 m y 20 kt, la
+    /// llegada que cruzó la 25R entró de frente a C y se trabaron). APROXIMADO.
+    /// </summary>
+    public const double OncomingNearM = 600;
+
     /// <summary>Tramo de la ruta del que cruza, alrededor del cruce, que se mira para fijar la línea de espera (m).</summary>
     public const double CrossingWindowM = 60;
     /// <summary>Paso y retroceso máximo de la línea de espera respecto de la de siempre (m).</summary>
@@ -355,6 +362,13 @@ public sealed class GroundCoordinator
     /// (si no lo alcanzó) y no reserva durante <see cref="YieldS"/>; si está de frente con otro, busca un desvío. También
     /// detecta aviones detenidos en rodaje sin causa.
     /// </summary>
+    /// <summary>¿Está en el punto de espera de un cruce de pista, sin la autorización todavía?</summary>
+    private static bool WaitsToCross(DepartureAgent a) =>
+        a.PendingCrossing is { } c && !a.CrossingAllowed && a.TaxiProgress >= c.HoldS - CrossingHoldNearM;
+
+    /// <summary>Cerca del punto de espera de un cruce (m): ahí detenido espera la autorización. APROXIMADO.</summary>
+    private const double CrossingHoldNearM = 40;
+
     private void ResolveDeadlocks(IReadOnlyList<DepartureAgent> agents, double dt)
     {
         _byId.Clear();
@@ -368,8 +382,9 @@ public sealed class GroundCoordinator
             var a = agents[i];
             if (!_reservations.TryGetValue(a.ObjectId, out var res))
                 continue;
-            // Detenido rodando sin nada que lo explique.
-            if (a.Phase == DeparturePhase.Taxi && a.SpeedKt < 0.1 && a.Hold == HoldKind.None)
+            // Detenido rodando sin nada que lo explique. Esperar la autorización para cruzar una pista es una causa (KMIA
+            // 2026-12-02: AJT722 y AJT775 salían "sin causa" mientras esperaban cruzar la 26R).
+            if (a.Phase == DeparturePhase.Taxi && a.SpeedKt < 0.1 && a.Hold == HoldKind.None && !WaitsToCross(a))
             {
                 res.StoppedFor += dt;
                 if (res.StoppedFor >= StuckWithoutCauseS)
@@ -566,6 +581,35 @@ public sealed class GroundCoordinator
         return tMe > tOther + PassAfterMarginS;
     }
 
+    /// <summary>Más lejos que esto (m por su ruta) del tramo compartido, uno detenido esperando no se espera de frente (ADR-214). APROXIMADO.</summary>
+    public const double StoppedOncomingFarM = 300;
+
+    /// <summary>
+    /// ¿<paramref name="o"/> está detenido esperando a otro (en una cola, un cruce o una pista) y lejos del tramo
+    /// <paramref name="reverseKey"/>? Entonces no llega pronto y no se lo espera por su plan: si arranca, lo frenan el tramo
+    /// tomado y el de frente antes de entrar. ADR-214 (KATL con flujo al este): las llegadas de la 09R esperaban "de frente por
+    /// su plan" a una de la 10 detenida a 1,3 km en una cola que esperaba cruzar la 09L, que tapaban ellas mismas.
+    /// </summary>
+    private static bool StoppedFar(DepartureAgent o, long reverseKey)
+    {
+        if (o.Phase != DeparturePhase.Taxi || o.SpeedKt >= 1)
+            return false;
+        // Esperando para cruzar una pista: su hora depende de que la pista quede libre, y quien espera por él puede ser
+        // justo el que la tapa (KATL, semilla 2: a 240 m del tramo, igual se trababan). Por el cruce pendiente y no por
+        // Hold: la Torre pone la espera de pista después de esta pasada.
+        if (o.WaitingToCross)
+            return true;
+        if (o.Hold == HoldKind.None)
+            return false;
+        var oMarks = o.Marks;
+        for (var i = 0; i < oMarks.Count; i++)
+        {
+            if (Array.IndexOf(oMarks[i].Edges, reverseKey) >= 0)
+                return (i > 0 ? oMarks[i - 1].S : 0) - o.TaxiProgress > StoppedOncomingFarM;
+        }
+        return false;
+    }
+
     private static bool PassesBefore(DepartureAgent a, double aClearS, DepartureAgent o, long reverseKey)
     {
         var oMarks = o.Marks;
@@ -755,12 +799,47 @@ public sealed class GroundCoordinator
             if (!double.IsPositiveInfinity(l) && o.SpeedKt < 1 && _prevWait.TryGetValue(o.ObjectId, out var ow)
                 && ow.Hold == HoldKind.Traffic && ow.For == a.ObjectId && PriorityOf(a) < PriorityOf(o))
                 l = double.PositiveInfinity;
+            // Calles que convergen en ángulo (ADR-217): si ya lo espera, se detiene antes de que su silueta toque la del otro
+            // y, si el otro va primero, fuera de lo que el otro va a recorrer (EGLL: el que esperaba en L56 quedaba con la
+            // punta en la ruta del que pasaba por L57). Solo corre la línea de parada hacia atrás: no crea esperas nuevas
+            // (probado: crearlas trababa SCEL, KMIA y KJFK). Nunca sobre la pista (una llegada que la libra o uno que la cruza).
+            if (!double.IsPositiveInfinity(l) && a.Phase == DeparturePhase.Taxi && !a.OnRunwayInbound && a.CrossingRunway < 0
+                && !(a.Inbound && progress < a.VacatedAt))
+            {
+                // (Lo que espera el otro, de la pasada anterior: la actual se borra al empezar.)
+                var sweep = o.Phase == DeparturePhase.Taxi && PriorityOf(o) < PriorityOf(a)
+                    && !(_prevWait.TryGetValue(o.ObjectId, out var ow2) && IsWait(ow2.Hold) && ow2.For == a.ObjectId);
+                if (ConvergeStop(path, progress, l, a.WingspanM, o.Position, o.HeadingDeg, o.WingspanM,
+                        sweep ? o.TaxiPath : null, o.TaxiProgress) is { } cs)
+                    l = Math.Min(l, cs);
+            }
 
             if (l < limit)
             {
                 limit = l;
                 a.Hold = HoldKind.Traffic;
                 a.HoldFor = o.ObjectId;
+            }
+        }
+        // Dos colas que se juntan (ADR-217, EGLL: HDL024 por L57 y HDL043 por L56 seguían al mismo líder hacia A13 y quedaban
+        // ala con fuselaje): si ya va a detenerse detrás de alguien, la línea de parada queda además fuera de lo que va a
+        // recorrer el que tiene prioridad por la otra rama. Solo del de menor prioridad al de mayor (no arma ciclos de espera).
+        if (a.Hold == HoldKind.Traffic && !double.IsPositiveInfinity(limit) && limit - progress < ConvergeLookM
+            && a.Phase == DeparturePhase.Taxi && !a.OnRunwayInbound && a.CrossingRunway < 0 && !(a.Inbound && progress < a.VacatedAt))
+        {
+            var mine = PriorityOf(a);
+            for (var j = 0; j < agents.Count; j++)
+            {
+                var o = agents[j];
+                if (ReferenceEquals(o, a) || o.Phase != DeparturePhase.Taxi || o.ObjectId == a.HoldFor || PriorityOf(o) >= mine
+                    || _prevWait.TryGetValue(o.ObjectId, out var ow3) && IsWait(ow3.Hold) && ow3.For == a.ObjectId)
+                    continue;
+                if (ConvergeStop(path, progress, limit, a.WingspanM, o.Position, o.HeadingDeg, o.WingspanM, o.TaxiPath, o.TaxiProgress)
+                    is { } cs && cs < limit)
+                {
+                    limit = cs;
+                    a.HoldFor = o.ObjectId;
+                }
             }
         }
         // Cediendo el paso a un pushback (Ground): hasta que el otro empiece a rodar.
@@ -852,6 +931,26 @@ public sealed class GroundCoordinator
         // al de atrás). El primero que no se puede reservar fija el límite.
         var stopOffset = a.NoseGearM + 4 + IntersectionStopM; // de la referencia del avión al centro del cruce
 
+        // Un cruce que tenía reservado y todavía no alcanzó ahora es de otro (una llegada que libra la pista lo toma aunque
+        // esté reservado, para no quedarse sobre ella): se detiene antes si todavía puede frenar con suavidad (ADR-218, KMIA:
+        // HDA010 salía de la pista y tomó el cruce de T que HDA007 tenía reservado; pasaron a 21 m a 11 y 13 kt).
+        for (var k = res.Released; k < res.Acquired && k < marks.Count; k++)
+        {
+            var stolen = _nodeHolder.GetValueOrDefault(marks[k].Node);
+            if (stolen == 0 || stolen == a.ObjectId)
+                continue;
+            var stop = marks[k].S - stopOffset;
+            var speedMps = a.SpeedKt * 0.514444;
+            if (stop > progress && stop - progress >= speedMps * speedMps / (2 * 0.8) && stop < limit)
+            {
+                limit = stop;
+                a.Hold = HoldKind.Intersection;
+                a.HoldFor = stolen;
+                a.HoldWhy = "cruce tomado por una llegada";
+            }
+            break;
+        }
+
         // Si se le puso tráfico delante, devuelve los cruces reservados más allá de ese tráfico que todavía no alcanzó:
         // los necesita primero el de adelante (si no, se esperan mutuamente).
         while (res.Acquired > res.Released && marks[res.Acquired - 1].S - stopOffset > limit
@@ -877,6 +976,7 @@ public sealed class GroundCoordinator
             while (last + 1 < marks.Count && marks[last + 1].S - marks[last].S < stopOffset + ClusterMarginM)
                 last++;
             uint holder = 0;
+            var why = "";
             var heldNode = -1; // el cruce del otro que bloquea (para la línea de espera)
             // Cediendo el paso (bloqueo resuelto): no reserva cruces nuevos por un rato.
             var blocked = _time < res.YieldUntil;
@@ -888,23 +988,27 @@ public sealed class GroundCoordinator
                     blocked = true;
                     holder = h;
                     heldNode = marks[j].Node;
+                    why = "cruce tomado";
                 }
                 else if (NearbyHeld(a, marks, path.PointAt(marks[j].S), out var nearHolder, out var nearNode))
                 {
                     blocked = true;
                     holder = nearHolder; // otro pasa por un cruce pegado a este
                     heldNode = nearNode;
+                    why = "cruce pegado tomado";
                 }
                 else if (OncomingOn(marks[j], out var oncoming) && oncoming != a.ObjectId)
                 {
                     blocked = true;
                     holder = oncoming; // viene alguien de frente por esa calle
+                    why = "de frente en el cruce";
                 }
                 else if (!a.Inbound && PreviewExitNode(marks[j].Node, out var arriving)
                          && !InsidePreview(arriving, i > 0 ? marks[i - 1].Edges : a.StartEdges))
                 {
                     blocked = true;
                     holder = arriving; // una llegada está por salir de la pista por este cruce
+                    why = "llegada saliendo por el cruce";
                 }
             }
             // Prioridad del que salió primero: no entra a un tramo que uno de mayor prioridad todavía tiene que recorrer en
@@ -917,6 +1021,7 @@ public sealed class GroundCoordinator
             {
                 blocked = true;
                 holder = first;
+                why = "de frente por su plan";
             }
             // Tampoco entra si más adelante en su ruta viene alguien de frente que ya entró a esa calle: sin cruces para
             // apartarse quedarían nariz con nariz. Así lo hace un controlador: espera en el último cruce a que pase.
@@ -927,6 +1032,7 @@ public sealed class GroundCoordinator
                 {
                     blocked = true;
                     holder = oncoming;
+                    why = "de frente más adelante";
                 }
             }
             // Gestor de rodaje (ADR-094, Headless de Gatwick: una salida y una llegada entraron a la vez por los dos extremos
@@ -937,6 +1043,7 @@ public sealed class GroundCoordinator
             {
                 blocked = true;
                 holder = against;
+                why = "tramo tomado en contra";
             }
             // Esperando a uno de frente (sin cruce tomado): la línea se corre igual fuera de su paso por este cruce, si pasa
             // por él (ADR-094, Gatwick: la salida esperaba a 35 m de la curva por donde la llegada doblaba y la trababa).
@@ -950,11 +1057,21 @@ public sealed class GroundCoordinator
             if (blocked && a.Inbound && progress < a.VacatedAt && StopLine(a, m.S - stopOffset, holder, heldNode) < a.VacatedAt
                 && (!_byId.TryGetValue(holder, out var hb) || LocalPoint.Distance(hb.Position, path.PointAt(m.S)) > CrossingClearanceM))
                 blocked = false;
+            // Lo mismo cruzando una pista (autorizado y ya en ella): no se detiene sobre la pista por un cruce, un tramo o un
+            // plan de otro que no está ahí (ADR-214, KATL con flujo al este: HDA026 quedó sobre la 09L esperando por su plan a
+            // HDA018, detenido a 1,3 km en una cola que esperaba cruzar esa misma 09L; nadie se movía y cada llegada hacía
+            // motor y al aire). Libra la pista y espera después. Salvo que el otro venga
+            // rodando y cerca (OncomingNearM): seguir de largo lo mete nariz con nariz (KLAX, llegadas por las pistas de afuera: una cruzó
+            // la 25R y se trabó en C con otra llegada que venía del norte).
+            if (blocked && a.CrossingRunway >= 0 && a.PendingCrossing is { } crossing && StopLine(a, m.S - stopOffset, holder, heldNode) < crossing.ClearS
+                && (!_byId.TryGetValue(holder, out var hx) || LocalPoint.Distance(hx.Position, path.PointAt(m.S)) > CrossingClearanceM && !(hx.SpeedKt >= 1 && LocalPoint.Distance(hx.Position, path.PointAt(m.S)) < OncomingNearM)))
+                blocked = false;
             if (blocked)
             {
                 limit = Math.Max(progress, StopLine(a, m.S - stopOffset, holder, heldNode));
                 a.Hold = HoldKind.Intersection;
                 a.HoldFor = holder;
+                a.HoldWhy = why.Length > 0 ? why : "cediendo el paso";
                 break;
             }
             for (var j = i; j <= last; j++)
@@ -1047,9 +1164,30 @@ public sealed class GroundCoordinator
         IReadOnlyList<DepartureAgent> agents, out uint who)
     {
         who = 0;
+        // En el tramo que sigue a estos cruces ya hay otro rodando de frente (entró y se detuvo esperando el cruce que yo iba a
+        // tomar; sus reservas de ese tramo ya se soltaron y su plan ya no lo cuenta): entrar es quedar nariz con nariz
+        // (ADR-208, KMIA calle P: la cola de llegadas creció hasta la 08L y hubo 54 motor y al aire).
+        for (var k = from; k < marks.Count && (k <= last + 1 || marks[k].S <= marks[last].S + OncomingLookM); k++)
+        {
+            foreach (var key in marks[k].Edges)
+            {
+                if (OncomingOnEdge(a, key, agents, out who))
+                    return false;
+            }
+        }
         var (start, end) = Corridor(a, marks, from, last, agents);
         if (start < 0)
             return true;
+        // Todo el tramo compartido, aunque sea largo: si alguien ya está dentro de frente (detenido esperándome), no se entra;
+        // él sale primero (ADR-208, KMIA: una llegada entraba a P con una salida recién empujada al otro extremo).
+        for (var k = Math.Max(start, last + 1); k <= end + 1 && k < marks.Count; k++)
+        {
+            foreach (var key in marks[k].Edges)
+            {
+                if (OncomingOnEdge(a, key, agents, out who))
+                    return false;
+            }
+        }
         // Ya dentro del tramo (el que recorre ahora también lo comparten de frente, p. ej. terminó el pushback en él): la
         // llegada no lo saca de ahí; él lo reserva y ella espera antes (Boston, calle K: la salida esperaba sobre la ruta
         // de la llegada a su puesto).
@@ -1096,6 +1234,44 @@ public sealed class GroundCoordinator
         }
         return true;
     }
+
+    /// <summary>
+    /// ¿Hay sobre el tramo <paramref name="key"/> (de un nodo a otro) un avión rodando en sentido contrario, a menos de una
+    /// envergadura del eje? Geométrico: no depende de reservas ni planes (ADR-208).
+    /// </summary>
+    private static bool OncomingOnEdge(DepartureAgent a, long key, IReadOnlyList<DepartureAgent> agents, out uint who)
+    {
+        who = 0;
+        if (a.Graph is not { } g)
+            return false;
+        var p0 = g.Position((int)(key >> 32));
+        var p1 = g.Position((int)(uint)key);
+        var de = p1.EastM - p0.EastM;
+        var dn = p1.NorthM - p0.NorthM;
+        var len2 = de * de + dn * dn;
+        if (len2 < 1)
+            return false;
+        var heading = Math.Atan2(de, dn) * 180 / Math.PI;
+        for (var j = 0; j < agents.Count; j++)
+        {
+            var o = agents[j];
+            if (ReferenceEquals(o, a) || o.Phase != DeparturePhase.Taxi || !o.OnGround)
+                continue;
+            // Con los extremos: el que espera justo en el nudo también cuenta.
+            var t = Math.Clamp(((o.Position.EastM - p0.EastM) * de + (o.Position.NorthM - p0.NorthM) * dn) / len2, 0, 1);
+            var lat = LocalPoint.Distance(o.Position, new LocalPoint(p0.EastM + t * de, p0.NorthM + t * dn));
+            if (lat < (a.WingspanM + o.WingspanM) / 2 + WingtipMarginM
+                && Math.Abs(GeoMath.AngleDiffDeg(o.HeadingDeg, heading)) > OncomingEdgeAngleDeg)
+            {
+                who = o.ObjectId;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Diferencia de rumbo (°) desde la que otro avión sobre un tramo se considera de frente (ADR-208).</summary>
+    private const double OncomingEdgeAngleDeg = 135;
 
     /// <summary>Reserva en su sentido el tramo compartido de frente que empieza en [from, last] (ver <see cref="CorridorFree"/>).</summary>
     private void ClaimCorridor(DepartureAgent a, Reservations res, IReadOnlyList<TaxiMark> marks, int from, int last,
@@ -1147,6 +1323,20 @@ public sealed class GroundCoordinator
         ReleaseClaimsFrom(rx, int.MinValue);
         Log?.Invoke(Tr.F("{0}: todavía no rueda; se le quita la reserva del tramo.", x.Callsign));
         return true;
+    }
+
+    /// <summary>
+    /// ¿<paramref name="key"/> es de un tramo que <paramref name="a"/> reservó entero y en el que ya entró (la nariz pasó su
+    /// primer cruce)? Ahí no espera a nadie que venga de frente: lo termina.
+    /// </summary>
+    private static bool InsideClaim(DepartureAgent a, Reservations res, IReadOnlyList<TaxiMark> marks, long key)
+    {
+        foreach (var c in res.Claims)
+        {
+            if (c.Key == key && c.Start >= 0 && c.Start < marks.Count && marks[c.Start].S <= a.TaxiProgress + a.NoseGearM)
+                return true;
+        }
+        return false;
     }
 
     private static bool HasClaim(Reservations res, long key)
@@ -1365,7 +1555,81 @@ public sealed class GroundCoordinator
         return Math.Max(progress, progress + along - needed);
     }
 
-    /// <summary>Límite de avance para quedar detrás de <paramref name="other"/> si está sobre la ruta adelante.</summary>
+    /// <summary>Margen (m) mínimo entre siluetas al detenerse junto a otro que está en una calle que converge en ángulo.</summary>
+    public const double ConvergeMarginM = WingtipMarginM + 2;
+
+    /// <summary>Cuánto (m) de su ruta mira hacia adelante buscando dónde tocaría la silueta del otro.</summary>
+    public const double ConvergeLookM = 120;
+
+    /// <summary>
+    /// Hasta dónde avanzar (m de su ruta) sin que la silueta del avión (fuselaje y alas) quede a menos de
+    /// <see cref="ConvergeMarginM"/> de la de otro que está en ángulo (ADR-217, Headless de EGLL y KMIA: dos colas que se
+    /// juntaban antes del punto de espera por calles que convergen; cada una seguía a su propio líder y los últimos quedaban a
+    /// 28 m, ala con fuselaje). En paralelo o de frente lo manejan las otras reglas. Si ya está tan cerca, se detiene solo si
+    /// avanzar lo acerca más. null si no hay problema. Sin asignaciones (corre en el tick).
+    /// </summary>
+    public static double? ConvergeStop(Polyline path, double progress, double limit, double span, LocalPoint other, double otherHeading,
+        double otherSpan, Polyline? otherPath = null, double otherFrom = 0)
+    {
+        var here = path.PointAt(progress);
+        if (LocalPoint.Distance(here, other) > ConvergeLookM + span + otherSpan)
+            return null;
+        var end = Math.Min(Math.Min(limit, path.Length), progress + ConvergeLookM);
+        var now = Clearance(path, progress, span, other, otherHeading, otherSpan, null, 0);
+        if (now < ConvergeMarginM)
+            return progress + HitboxStepM <= path.Length
+                   && Clearance(path, progress + HitboxStepM, span, other, otherHeading, otherSpan, null, 0) < now
+                ? progress : null;
+        // Ya dentro de lo que el otro va a recorrer: eso no lo detiene (no puede retroceder); solo su silueta actual.
+        if (otherPath is not null && Clearance(path, progress, span, other, otherHeading, otherSpan, otherPath, otherFrom) < ConvergeMarginM)
+            otherPath = null;
+        for (var s = progress + HitboxStepM; s <= end; s += HitboxStepM)
+        {
+            if (Clearance(path, s, span, other, otherHeading, otherSpan, otherPath, otherFrom) < ConvergeMarginM)
+                return Math.Max(progress, s - HitboxStepM);
+        }
+        return null;
+
+        // Lo que queda libre entre el avión en s y el otro: donde está y, con su ruta, cada SweepStepM de lo que le queda
+        // adelante (hasta ConvergeLookM). En paralelo o de frente no cuenta (otras reglas).
+        static double Clearance(Polyline path, double s, double span, LocalPoint other, double otherHeading, double otherSpan,
+            Polyline? otherPath, double otherFrom)
+        {
+            var p = path.PointAt(s);
+            var h = path.HeadingAt(s);
+            var min = One(p, h, span, other, otherHeading, otherSpan);
+            if (otherPath is null)
+                return min;
+            var oEnd = Math.Min(otherPath.Length, otherFrom + ConvergeLookM);
+            for (var u = otherFrom + SweepStepM; u <= oEnd && min >= ConvergeMarginM; u += SweepStepM)
+                min = Math.Min(min, One(p, h, span, otherPath.PointAt(u), otherPath.HeadingAt(u), otherSpan, circle: true));
+            return min;
+        }
+
+        // En lo que el otro va a recorrer, como círculos (envergadura): el que pasa lo ve "sobre su ruta" si su centro queda a
+        // menos de eso y se detendría (SCEL: el que cedía quedó en ángulo junto a la ruta del otro y se esperaban los dos).
+        static double One(LocalPoint p, double h, double span, LocalPoint o, double oh, double oSpan, bool circle = false)
+        {
+            // Rápido: lejos, las siluetas no se tocan.
+            if (LocalPoint.Distance(p, o) - (span + oSpan) / 2 >= ConvergeMarginM)
+                return double.PositiveInfinity;
+            var diff = Math.Abs(GeoMath.AngleDiffDeg(h, oh));
+            if (Math.Min(diff, 180 - diff) <= ParallelMaxDeg)
+            {
+                // Casi en paralelo (colas que se juntan en ángulo cerrado, KMIA N y P hacia M2 a 7–19°): lo que queda entre
+                // puntas de ala, como en la métrica (ADR-219). En la misma calle (de lado menos que PathLateralM) no cuenta:
+                // eso es seguir al de adelante.
+                var d = LocalPoint.Distance(p, o);
+                var lateral = d * Math.Abs(Math.Sin(GeoMath.AngleDiffDeg(h, Polyline.Bearing(p, o)) * GeoMath.DegToRad));
+                return lateral <= PathLateralM ? double.PositiveInfinity : lateral - (span + oSpan) / 2;
+            }
+            return circle ? LocalPoint.Distance(p, o) - (span + oSpan) / 2 : FootprintClearanceM(p, h, span, o, oh, oSpan);
+        }
+    }
+
+    /// <summary>Paso (m) con que se recorre la ruta del otro en <see cref="ConvergeStop"/>.</summary>
+    public const double SweepStepM = 8;
+
     /// <summary>¿Pasa <paramref name="a"/> junto a <paramref name="o"/> (detenido al costado de su ruta) con las puntas de ala libres?</summary>
     private static bool WingtipsClear(Polyline path, double progress, DepartureAgent a, DepartureAgent o)
     {
@@ -1454,6 +1718,7 @@ public sealed class GroundCoordinator
         return Math.Abs(dx * ax + dy * ay) <= ra + ru;
     }
 
+    /// <summary>Límite de avance para quedar detrás de <paramref name="other"/> si está sobre la ruta adelante.</summary>
     private static double FollowLimit(Polyline path, LocalPoint here, double progress, LocalPoint other, double halfLengths,
         double maxLateralM)
     {
@@ -1519,24 +1784,45 @@ public sealed class GroundCoordinator
     {
         who = 0;
         var mine = _arrival.GetValueOrDefault(a.ObjectId, long.MaxValue);
+        // Un tramo que este avión ya reservó entero de frente y en el que ya entró (gestor de rodaje, ADR-094) es suyo aunque el otro tenga más
+        // prioridad: el otro espera antes de entrar (CorridorFree). Si no, cada uno esperaba al otro (KMIA, LAN1286 y AVA7).
+        _reservations.TryGetValue(a.ObjectId, out var own);
+        // El tramo en que está ahora (hacia el próximo cruce que no pasó).
+        long[]? current = null;
+        if (!includeStart && a.Phase == DeparturePhase.Taxi)
+        {
+            var progress = a.TaxiProgress;
+            for (var k = 0; k < marks.Count && current is null; k++)
+            {
+                if (marks[k].S > progress)
+                    current = marks[k].Edges;
+            }
+        }
         for (var j = 0; j < agents.Count; j++)
         {
             var o = agents[j];
+            // Ya dentro de lo que el otro va a recorrer de frente (entró cuando el otro estaba detenido lejos): frenar ahí lo
+            // deja en el camino del otro y se traban los dos (ADR-219, EGCC: HDA022 frenó en A a 9 m del cruce cuando HDL027
+            // arrancó). Sigue y sale; el otro espera antes de entrar (gestor de tramos).
+            if (current is not null && !ReferenceEquals(o, a) && _reservations.TryGetValue(o.ObjectId, out var op)
+                && Opposed(new TaxiMark(0, 0, current), op.Planned))
+                continue;
             if (ReferenceEquals(o, a) || _arrival.GetValueOrDefault(o.ObjectId, long.MaxValue) >= mine
                 || !(o.Phase is DeparturePhase.Pushback or DeparturePhase.PushbackComplete or DeparturePhase.Taxi
                      || (o.Phase == DeparturePhase.BeaconOn && o.IsCleared(ClearanceKind.Pushback)))
                 // Al rodar: no se espera al que está detenido esperándome a mí como obstáculo (ADR-096, Doha: la llegada
                 // esperaba por prioridad a la salida, y la salida no avanzaba porque la llegada le tapaba el paso).
-                || !includeStart && o.SpeedKt < 1 && o.Hold == HoldKind.Traffic && o.HoldFor == a.ObjectId
+                // También si me espera en un cruce porque ya estoy en el tramo de frente (ADR-208).
+                || !includeStart && o.SpeedKt < 1 && o.Hold is HoldKind.Traffic or HoldKind.Intersection && o.HoldFor == a.ObjectId
                 || !_reservations.TryGetValue(o.ObjectId, out var other))
                 continue;
             if (includeStart)
             {
                 foreach (var key in a.StartEdges)
                 {
-                    if (other.Planned.Contains(TaxiMark.Reverse(key))
+                    if (other.Planned.Contains(TaxiMark.Reverse(key)) && !(own is not null && InsideClaim(a, own, marks, key))
                         && !(timed && (PassesBefore(a, marks.Count > 0 ? marks[0].S : 0, o, TaxiMark.Reverse(key))
-                                       || PassesAfter(a, 0, o, TaxiMark.Reverse(key)))))
+                                       || PassesAfter(a, 0, o, TaxiMark.Reverse(key)) || StoppedFar(o, TaxiMark.Reverse(key)))))
                     {
                         who = o.ObjectId;
                         return true;
@@ -1547,8 +1833,10 @@ public sealed class GroundCoordinator
             {
                 foreach (var key in marks[k].Edges)
                 {
-                    if (other.Planned.Contains(TaxiMark.Reverse(key)) && !(timed && (PassesBefore(a, marks[k].S, o, TaxiMark.Reverse(key))
-                                                                                       || PassesAfter(a, k > 0 ? marks[k - 1].S : 0, o, TaxiMark.Reverse(key)))))
+                    if (other.Planned.Contains(TaxiMark.Reverse(key)) && !(own is not null && InsideClaim(a, own, marks, key))
+                        && !(timed && (PassesBefore(a, marks[k].S, o, TaxiMark.Reverse(key))
+                                                                                       || PassesAfter(a, k > 0 ? marks[k - 1].S : 0, o, TaxiMark.Reverse(key))
+                                                                                       || StoppedFar(o, TaxiMark.Reverse(key)))))
                     {
                         who = o.ObjectId;
                         return true;

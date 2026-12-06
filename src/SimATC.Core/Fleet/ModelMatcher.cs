@@ -26,6 +26,7 @@ public sealed partial class ModelMatcher
     // Los de relleno (ver IsPlaceholder): solo para aerolíneas que no tienen otra cosa.
     private readonly Dictionary<(string Airline, string Type), List<AircraftModel>> _placeholders = [];
     private readonly HashSet<string> _withLivery = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _oldLiveryOnly = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Airline, string Type), List<string>> _rules = [];
     private readonly Dictionary<string, List<AircraftModel>> _genericByType = new(StringComparer.Ordinal);
     private readonly List<AircraftModel> _all;
@@ -50,6 +51,28 @@ public sealed partial class ModelMatcher
                 _withLivery.Add(m.IcaoAirline);
             }
         }
+        // ADR-201: si la única librea de una aerolínea es una pintura antigua ("Historical"), esa es su librea (PANC: Ravn solo
+        // la tiene así en FSLTL y quedaba "sin libreas"). Las "STUB" siguen siendo de relleno.
+        List<(string Airline, string Type)>? oldOnly = null;
+        foreach (var (key, list) in _placeholders)
+        {
+            if (!_withLivery.Contains(key.Airline) && list.Exists(IsHistorical))
+                (oldOnly ??= []).Add(key);
+        }
+        foreach (var key in oldOnly ?? [])
+        {
+            var list = _placeholders[key];
+            foreach (var m in list.FindAll(IsHistorical))
+            {
+                Add(_byAirlineType, key, m);
+                list.Remove(m);
+            }
+            if (list.Count == 0)
+                _placeholders.Remove(key);
+            _oldLiveryOnly.Add(key.Airline);
+        }
+        foreach (var a in _oldLiveryOnly)
+            _withLivery.Add(a);
         foreach (var r in rules)
         {
             var key = (r.Airline, r.TypeCode);
@@ -92,10 +115,33 @@ public sealed partial class ModelMatcher
     /// KMIA 2026-11-25) o "Historical" (la pintura de otra época o de una aerolínea que ya no existe).
     /// </summary>
     public static bool IsPlaceholder(AircraftModel m) =>
-        m.Title.EndsWith("STUB", StringComparison.OrdinalIgnoreCase) || m.Title.Contains("Historical", StringComparison.OrdinalIgnoreCase);
+        m.Title.EndsWith("STUB", StringComparison.OrdinalIgnoreCase) || IsHistorical(m);
 
-    /// <summary>¿Hay instalada alguna librea actual de la aerolínea?</summary>
+    /// <summary>Pintura de otra época ("Historical" en el título).</summary>
+    public static bool IsHistorical(AircraftModel m) => m.Title.Contains("Historical", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ¿Hay instalada alguna librea de la aerolínea? La actual o, si no tiene ninguna, una pintura antigua (ADR-201); nunca una
+    /// "STUB".
+    /// </summary>
     public bool HasLivery(string airline) => _withLivery.Contains(airline.Trim().ToUpperInvariant());
+
+    /// <summary>¿Su única librea instalada es una pintura antigua (ADR-201)? Para el aviso de modelos que faltan.</summary>
+    public bool OnlyOldLivery(string airline) => _oldLiveryOnly.Contains(airline.Trim().ToUpperInvariant());
+
+    /// <summary>¿Solo tiene aviones blancos de relleno ("STUB"), sin librea propia? Para el aviso de modelos que faltan.</summary>
+    public bool OnlyPlaceholders(string airline)
+    {
+        var a = airline.Trim().ToUpperInvariant();
+        if (_withLivery.Contains(a))
+            return false;
+        foreach (var key in _placeholders.Keys)
+        {
+            if (key.Airline == a)
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>Los modelos propios de una aerolínea: los de su librea o, si no tiene ninguna, los de relleno.</summary>
     private Dictionary<(string Airline, string Type), List<AircraftModel>> OwnTable(string airline) =>
@@ -106,7 +152,7 @@ public sealed partial class ModelMatcher
 
     /// <summary>Modelos de carga con livery de aerolínea (para las plataformas de carga sin aerolíneas de carga en las rutas).</summary>
     public IReadOnlyList<AircraftModel> CargoModels() =>
-        [.. _all.Where(m => !m.IsGeneric && m.IcaoAirline.Length > 0 && IsCargo(m) && !IsPlaceholder(m))];
+        [.. _all.Where(m => !m.IsGeneric && m.IcaoAirline.Length > 0 && IsCargo(m) && (!IsPlaceholder(m) || OnlyOldLivery(m.IcaoAirline)))];
 
     /// <summary>Modelo de carga: puesto de carga en su cfg, o "Cargo"/"Freight" en el título.</summary>
     public static bool IsCargo(AircraftModel m) =>

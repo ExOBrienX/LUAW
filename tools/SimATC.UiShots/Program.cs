@@ -128,6 +128,12 @@ foreach (var (panel, name) in new[]
 {
     vm.Panel = panel;
     Pump(700);
+    if (panel == "traffic")
+    {
+        // TEST DATA: demanda en vivo de ejemplo (ADR-212); sin motor el refresco la deja vacía, por eso justo antes de la captura.
+        vm.DemandText = SimATC.Core.Text.Tr.F("Esta hora: {0} llegadas y {1} salidas programadas · {2} llegadas en camino, {3} en espera · {6} salidas esperando para despegar · última hora: {4} aterrizaron y {5} despegaron", 18, 16, 7, 1, 15, 14, 4);
+        Pump(50);
+    }
     Shot(name);
 }
 // El aviso modal de confirmación.

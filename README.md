@@ -256,14 +256,14 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1   # release zip in ar
 
 ## Status
 
-**Beta (0.9.7).** Tested in long IFR flights in South America, Europe and the USA, and every change runs through traffic
+**Beta (0.9.8).** Tested in long IFR flights in South America, Europe and the USA, and every change runs through traffic
 scenarios without the simulator (separation, runway incursions, deadlocks). Known limits: pilots crossing runways are not
 yet coordinated by Tower, there are no VFR or very short hops yet, and the simulator-time option is experimental.
 
 <table>
 <tr>
-<td align="center"><h3>65 000</h3><sub>lines of C#</sub></td>
-<td align="center"><h3>950+</h3><sub>passing tests</sub></td>
+<td align="center"><h3>68 000</h3><sub>lines of C#</sub></td>
+<td align="center"><h3>1000+</h3><sub>passing tests</sub></td>
 <td align="center"><h3>626 000</h3><sub>real routes by callsign</sub></td>
 <td align="center"><h3>&lt; 0.5 ms</h3><sub>per engine step (p50)</sub></td>
 <td align="center"><h3>0 B</h3><sub>allocated in the hot loop</sub></td>

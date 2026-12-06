@@ -94,6 +94,19 @@ public class ParkedFleetPlannerTests
     }
 
     /// <summary>
+    /// Un archivo de rutas sin "legsNm" deja la lista vacía, no nula: el JSON generado pone null en los init que faltan,
+    /// y SCEL fallaba al poblar con NullReferenceException (beta 0.9.8).
+    /// </summary>
+    [Fact]
+    public void RouteList_without_legs_keeps_an_empty_list()
+    {
+        var routes = RouteList.Load(Path.Combine(AppContext.BaseDirectory, "Data", "routes", "SCEL.json"));
+
+        Assert.NotNull(routes);
+        Assert.All(routes.Airlines, a => Assert.NotNull(a.LegsNm));
+    }
+
+    /// <summary>
     /// ADR-085 (prueba de Marco en SCIE): se estaciona solo una parte de los puestos y el del piloto queda libre, de los
     /// que caben su envergadura y sin ninguno ocupado.
     /// </summary>

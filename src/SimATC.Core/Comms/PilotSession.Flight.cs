@@ -123,7 +123,8 @@ public sealed record ArrivalInfo(AirportData Airport, AtcStations Stations, Taxi
                 continue;
             var min = leg.AltitudeConstraint switch
             {
-                AltitudeConstraint.AtOrAbove => leg.Altitude1Ft,
+                // "A 12000" también es un piso (0.9.8, KATL SITTH3: con TIZZY 12000 ignorado, el ATC lo dejaba en 14000).
+                AltitudeConstraint.AtOrAbove or AltitudeConstraint.At => leg.Altitude1Ft,
                 AltitudeConstraint.Between => leg.Altitude2Ft > 0 ? Math.Min(leg.Altitude1Ft, leg.Altitude2Ft) : 0,
                 _ => 0,
             };
@@ -629,6 +630,10 @@ public sealed partial class PilotSession
                 if (destNm > LateGoAroundNm && ctx.ArrivalRunwayClearInS?.Invoke() is { } clearS
                     && clearS + 8 < destNm / Math.Max(60, ctx.GroundSpeedKt?.Invoke() ?? 140) * 3600)
                     return [];
+                // La causa en el log (0.9.8: en KLAX la Torre lo mandó al aire y el log no decía por qué).
+                log?.Invoke(ctx.RunwayStatus?.Invoke() is { OccupiedBy: { } occ }
+                    ? Tr.F("{0}: la Torre ordena motor y al aire a {1:0.0} NM: pista ocupada por {2}.", Callsign, destNm, occ)
+                    : Tr.F("{0}: la Torre ordena motor y al aire a {1:0.0} NM: tráfico que aterriza antes o pista sin liberar.", Callsign, destNm));
                 return TowerGoAround(station, arrival, nowS);
             case PilotPhase.ArrivalTower when arrival is not null && station is not null && _landingCleared && ctx.OnGround?.Invoke() == true
                                               && (ctx.GroundSpeedKt?.Invoke() ?? 0) < 60:
@@ -707,6 +712,29 @@ public sealed partial class PilotSession
                 return (r.Fix, r.MinFt);
         }
         return null;
+    }
+
+    /// <summary>La más alta de las restricciones "a o por encima de" de la STAR que le quedan por delante (0 sin ninguna).</summary>
+    private double StarFloorAhead(ArrivalInfo arrival)
+    {
+        if (arrival.StarRestrictions.Count == 0 || ctx.PilotPosition() is not { } here)
+            return 0;
+        // Por delante en la ruta (0.9.8), no "más cerca del aeropuerto": la STAR puede alejarse antes de volver.
+        var route = OrderedRoute(arrival);
+        var next = NextRouteIndex(route, here, out _);
+        var floor = 0.0;
+        foreach (var r in arrival.StarRestrictions)
+        {
+            for (var i = next; i < route.Count; i++)
+            {
+                if (route[i].Ident == r.Fix)
+                {
+                    floor = Math.Max(floor, r.MinFt);
+                    break;
+                }
+            }
+        }
+        return floor;
     }
 
     /// <summary>Lejos del TOD (más de esto, NM) un pedido de descenso recibe "expect descent after (fijo)". APROXIMADO.</summary>

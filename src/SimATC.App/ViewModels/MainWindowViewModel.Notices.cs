@@ -71,6 +71,7 @@ public sealed partial class MainWindowViewModel
     private string? _noticeDepRunway;
     private string? _noticeArrRunway;
     private bool _noticeMissed;
+    private string? _noticeVectorsFor;
 
     /// <summary>
     /// Del reloj de 1 s: avisa los cambios del vuelo del piloto: pista de salida, pista de llegada en el destino y motor y
@@ -90,12 +91,39 @@ public sealed partial class MainWindowViewModel
                 ShowToast(Tr.F("Cambio de pista de salida: ahora sales por la {0}{1}.", dep, (s.Clearance.Sid is { } sid ? $" ({sid})" : "")));
             _noticeDepRunway = dep;
         }
+        // La pista de llegada distinta de la del plan: el aviso (que actualiza el plan si la acepta) antes que el de vectores.
+        ArrivalRunwayNotice();
         if (s.Phase is >= PilotPhase.EnRoute and < PilotPhase.Landed && _arrival is { } arr)
         {
-            if (_noticeArrRunway is not null && _noticeArrRunway != arr.Runway)
+            // Cambio con la Torre o ya aceptado en el plan: solo un aviso corto (el modal lo cubre antes de la Torre).
+            if (_noticeArrRunway is not null && _noticeArrRunway != arr.Runway && Plan?.Destination.PlannedRunway is { } planned
+                && string.Equals(planned, arr.Runway, StringComparison.OrdinalIgnoreCase) && Notice is null)
                 ShowToast(Tr.F("{0}: cambio de pista de llegada a la {1}", arr.Airport.Icao, arr.Runway)
                           + (arr.ApproachName is { } app ? Tr.F(" ({0}{1}). Cambia la aproximación en el FMS.", app, (arr.Transition is { } t ? Tr.F(" vía {0}", t) : "")) : "."));
             _noticeArrRunway = arr.Runway;
+        }
+        // ¿Vectores o el procedimiento completo? (0.9.8): si su llegada termina en vectores, se le pregunta una vez por cada
+        // pista y aproximación. "Vuelo el procedimiento": el ATC no le da rumbos y lo autoriza cuando viene hacia la final.
+        if (s.Phase is >= PilotPhase.EnRoute and < PilotPhase.Landed && _arrival is { } va && s.ArrivalEndsInVectors)
+        {
+            var key = $"{va.Airport.Icao}/{va.Runway}/{va.ApproachName}";
+            if (_noticeVectorsFor != key && Notice is null)
+            {
+                _noticeVectorsFor = key;
+                s.OwnNavigation = false;
+                Notice = new NoticeDialog(Tr.T("¿Vectores a la final?"),
+                    Tr.F("Tu llegada a la {0} termina en vectores: la STAR no empalma con la {1}. ", va.Runway, va.ApproachName ?? Tr.T("aproximación"))
+                    + Tr.T("Con vectores, la Aproximación te da rumbos hasta la final. Si prefieres volar tú el procedimiento (en el FMS, sin discontinuidad), ")
+                    + Tr.T("no te dará rumbos y te autorizará la aproximación cuando vengas hacia la final."),
+                    Tr.T("Acepto vectores"), Secondary: Tr.T("Vuelo el procedimiento"))
+                {
+                    OnSecondary = () =>
+                    {
+                        s.OwnNavigation = true;
+                        Log(Tr.F("Llegada del piloto: vuela el procedimiento sin vectores ({0}).", key));
+                    },
+                };
+            }
         }
         if (s.MissedApproachActive != _noticeMissed)
         {

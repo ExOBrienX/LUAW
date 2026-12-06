@@ -73,15 +73,18 @@ public class ArrivalWatchTests
 
     private static Pilot Make(AtcLanguage language = AtcLanguage.English, Approach? approach = null, Func<(string, double)?>? leader = null,
         ApproachWatchLevel watch = ApproachWatchLevel.Full, bool withoutPath = false, Func<ArrivalInfo, ArrivalInfo>? tweak = null,
-        SimATC.Core.Fleet.WakeCategory? leaderWake = null)
+        SimATC.Core.Fleet.WakeCategory? leaderWake = null, double? clearedFt = null,
+        Func<GeoPoint, double, IReadOnlyList<PlanFix>>? fixes = null)
     {
         var scel = Load("SCEL");
         var scie = Load("SCIE");
+        var end = scel.Runways.SelectMany(r => new[] { (r, e: r.Primary), (r, e: r.Secondary) }).First(x => x.e.Ident == "17L");
         var atc = AirportAtcData.Load(AirportAtcData.PathFor(DataDir, "SCEL"));
         var phrases = Phraseology.Load(Phraseology.PathFor(DataDir, language), new Random(3));
         // TEST DATA: plan SCIE → SCEL 17L.
         var plan = new FlightPlan(PlanSource.SimBrief, "LAN205", "A20N", new PlanAirport("SCIE", Position: scie.Reference, PlannedRunway: "02"),
-            new PlanAirport("SCEL", Position: scel.Reference, PlannedRunway: "17L"), 24000, "", []);
+            new PlanAirport("SCEL", Position: scel.Reference, PlannedRunway: "17L"), 24000, "",
+            fixes?.Invoke(end.e.Position, end.e.HeadingTrueDeg) ?? []);
         var arrival = ArrivalInfo.Create(scel, new AtcStations(scel, atc), null, atc, "17L", approach);
         if (withoutPath)
         {
@@ -92,7 +95,6 @@ public class ArrivalWatchTests
         }
         if (tweak is not null)
             arrival = tweak(arrival);
-        var end = scel.Runways.SelectMany(r => new[] { (r, e: r.Primary), (r, e: r.Secondary) }).First(x => x.e.Ident == "17L");
         Pilot? pilot = null;
         var ctx = new DepartureContext(plan, scie, null, new AtcStations(scie, null), TaxiGraph.Build(scie), phrases, () => ["02"], () => 'A',
             () => pilot!.Position, () => ReadbackStrictness.Realistic,
@@ -111,7 +113,7 @@ public class ArrivalWatchTests
         pilot.AltitudeFt = arrival.ApproachAltitudeFt;
         session.Resume(new FlightSnapshot(plan, PilotPhase.Arrival, null, true, app, DateTime.UtcNow)
         {
-            ClearedFt = arrival.ApproachAltitudeFt, DescentGiven = true, ApproachExpected = true,
+            ClearedFt = clearedFt ?? arrival.ApproachAltitudeFt, DescentGiven = true, ApproachExpected = true,
         }, atStand: false);
         return pilot;
     }
@@ -668,6 +670,104 @@ public class ArrivalWatchTests
         Assert.False(p.Session.AwaitingReadback);
     }
 
+    /// <summary>
+    /// 0.9.8 (SCIE, DLH310): alto para la regla de 3 NM por 1000 ft, pero bajando a 3000 ft/min llega a la altitud de la
+    /// aproximación con millas de sobra: sin 360 (el piloto automático bajó y aterrizó bien).
+    /// </summary>
+    [Fact]
+    public void High_but_descending_fast_enough_gets_no_three_sixty()
+    {
+        var p = Make();
+        CheckIn(p);
+        p.Ias = 180;
+        p.Vs = -3000;
+        // 16 NM y 4500 ft sobre la altitud de la aproximación: la regla pide 27 NM; a 3000 ft/min le alcanzan 15,5.
+        p.OnFinal(16, crossNm: 3);
+        p.HeadingDeg = GeoMath.NormalizeDeg(p.Course + 90);
+        p.AltitudeFt = p.Arrival.ApproachAltitudeFt + 4500;
+        Assert.DoesNotContain(p.Tick(2), h => h.Contains("three sixty"));
+    }
+
+    /// <summary>
+    /// 0.9.8 (dibujo de Marco): la ruta primero se aleja de la pista (pasa la pista por el costado, baja 20 NM detrás de la
+    /// final, cruza y vuelve por el eje). La distancia es por la ruta, en orden (~57 NM), no en diagonal (~13): antes la esquina
+    /// lejana se descartaba como "ya pasada" y a 12 000 ft el ATC le daba un 360 por alto.
+    /// </summary>
+    [Fact]
+    public void The_distance_follows_the_route_even_when_it_first_goes_away_from_the_runway()
+    {
+        static GeoPoint At(GeoPoint thr, double course, double alongNm, double sideNm) =>
+            GeoMath.Destination(GeoMath.Destination(thr, course, alongNm * Nm), GeoMath.NormalizeDeg(course + 90), sideNm * Nm);
+        // TEST DATA: el avión pasado el umbral 5 NM y 12 NM al costado; la ruta baja hasta 20 NM antes del umbral, cruza y entra.
+        var p = Make(fixes: (thr, course) =>
+        [
+            new PlanFix("STAR1", "wpt", null, true, At(thr, course, 8, 12), 0),
+            new PlanFix("CORNA", "wpt", null, true, At(thr, course, -20, 12), 0),
+            new PlanFix("CORNB", "wpt", null, true, At(thr, course, -20, 0), 0),
+        ]);
+        p.Position = At(p.Threshold, p.Course, 5, 12);
+        p.HeadingDeg = GeoMath.NormalizeDeg(p.Course + 180);
+        var progress = p.Session.Progress()!.Value;
+        Assert.Equal("STAR1", progress.From);
+        Assert.Equal("CORNA", progress.To);
+        Assert.InRange(progress.RemainingNm, 55, 60);
+        Assert.True(progress.OffRouteNm < 0.5);
+        // Y va al log con lo que sabe el ATC: altura, velocidad, tramo y millas.
+        var line = p.Session.TrackLine(p.Now)!;
+        Assert.Contains("STAR1 → CORNA", line);
+        Assert.Contains("NM por la ruta", line);
+        Assert.Null(p.Session.TrackLine(p.Now + 1)); // no en cada segundo
+        // A 12 000 ft le alcanzan las millas (necesita ~39): ni 360 ni "expedite".
+        CheckIn(p);
+        p.Ias = 250;
+        p.Vs = -1000;
+        p.AltitudeFt = 12_000;
+        Assert.DoesNotContain(p.Tick(3), h => h.Contains("three sixty") || h.Contains("expedite"));
+    }
+
+    /// <summary>
+    /// 0.9.8: en aproximaciones reales de varios aeropuertos, desde el comienzo de la transición la distancia por la ruta es la
+    /// suma de sus tramos (nunca menos que la línea recta), y a mitad de camino lo que falta desde ahí.
+    /// </summary>
+    [Fact]
+    public void Along_real_transitions_the_distance_is_the_sum_of_the_legs()
+    {
+        var phrases = Phraseology.Load(Phraseology.PathFor(DataDir, AtcLanguage.English), new Random(3));
+        var checkedOnes = 0;
+        foreach (var icao in new[] { "SCEL", "SCIE", "KMIA", "KEWR", "LEMD", "EGKK", "EGCC" })
+        {
+            var ap = Load(icao);
+            foreach (var appr in ap.Approaches.Where(a => a.Transitions.Count > 0).Take(3))
+            {
+                var probe = ArrivalInfo.Create(ap, new AtcStations(ap, null), null, null, null, appr);
+                var t = appr.Transitions[0];
+                var arrival = probe with { Transition = t.Name };
+                var pts = t.Legs.Concat(appr.FinalLegs)
+                    .Where(l => l.FixIcao.Length > 0 && !l.FixIcao.StartsWith("RW", StringComparison.Ordinal) && (l.FixPosition.LatDeg != 0 || l.FixPosition.LonDeg != 0))
+                    .Select(l => l.FixPosition).ToList();
+                var end = ap.Runways.SelectMany(r => new[] { r.Primary, r.Secondary }).FirstOrDefault(e => e.Ident == arrival.Runway);
+                if (pts.Count < 3 || end is null)
+                    continue;
+                pts.Add(end.Position);
+                GeoPoint here = pts[0];
+                // TEST DATA: plan sin fijos; el avión sobre el primer fijo de la transición.
+                var plan = new FlightPlan(PlanSource.SimBrief, "LAN205", "A20N", new PlanAirport(icao, Position: ap.Reference),
+                    new PlanAirport(icao, Position: ap.Reference, PlannedRunway: arrival.Runway), 24000, "", []);
+                var ctx = new DepartureContext(plan, ap, null, new AtcStations(ap, null), TaxiGraph.Build(ap), phrases, () => [arrival.Runway], () => 'A',
+                    () => here, () => ReadbackStrictness.Realistic, Arrival: () => arrival);
+                var session = new PilotSession(ctx, new Random(5));
+                var legsNm = 0.0;
+                for (var i = 1; i < pts.Count; i++)
+                    legsNm += GeoMath.DistanceM(pts[i - 1], pts[i]) / Nm;
+                var full = session.Progress()!.Value.RemainingNm;
+                Assert.True(full >= GeoMath.DistanceM(here, end.Position) / Nm - 0.5, $"{icao} {appr.Type} {appr.Suffix} {arrival.Runway}: {full:0.0} NM, menos que la línea recta");
+                Assert.True(Math.Abs(full - legsNm) < 2, $"{icao} {appr.Type} {appr.Suffix} {arrival.Runway} vía {t.Name}: {full:0.0} NM por la ruta, tramos {legsNm:0.0}");
+                checkedOnes++;
+            }
+        }
+        Assert.True(checkedOnes >= 5, $"solo {checkedOnes} aproximaciones con transición");
+    }
+
     [Fact]
     public void Much_too_high_the_approach_gives_a_three_sixty_and_too_high_expedite_descent()
     {
@@ -695,13 +795,82 @@ public class ArrivalWatchTests
         AssertClean(p);
     }
 
+    /// <summary>
+    /// 0.9.8 (KLAS): con vectores y pegado al de adelante, el ATC daba un 360 a los 21 s. Ahora alarga el alejamiento y vira
+    /// a base cuando el de adelante tiene su separación.
+    /// </summary>
+    [Fact]
+    public void On_vectors_close_to_the_leader_the_downwind_is_extended_instead_of_a_three_sixty()
+    {
+        var gap = 2.0;
+        var p = Make(leader: () => ("A321", gap));
+        CheckIn(p);
+        p.Ias = 170;
+        p.OnFinal(2, crossNm: 6);
+        p.AltitudeFt = p.Arrival.ApproachAltitudeFt;
+        p.Tick(2);
+        Answer(p);
+        Assert.True(p.Session.Vectoring, string.Join(" | ", p.Heard));
+        // En el alejamiento, pasado el punto de la base: sigue alejándose mientras el de adelante va pegado.
+        p.OnFinal(20, crossNm: 6);
+        p.HeadingDeg = GeoMath.NormalizeDeg(p.Course + 180);
+        var baseHeard = p.Heard.Count;
+        for (var i = 0; i < 3; i++)
+        {
+            p.Now += PilotSession.WatchIntervalS;
+            p.Tick(2);
+            Answer(p);
+        }
+        Assert.DoesNotContain(p.Heard, h => h.Contains("three sixty"));
+        Assert.DoesNotContain(p.Heard.Skip(baseHeard), h => h.Contains("turn") && h.Contains("heading"));
+        // Con la separación: la base.
+        gap = 6;
+        var before = p.Heard.Count;
+        for (var i = 0; i < 4; i++)
+        {
+            p.Now += PilotSession.WatchIntervalS;
+            p.Tick(2);
+            Answer(p);
+        }
+        Assert.True(p.Heard.Skip(before).Any(h => h.Contains("heading")), p.Session.Phase + " v=" + p.Session.Vectoring + " " + string.Join(" | ", p.Heard));
+    }
+
+    /// <summary>
+    /// 0.9.8 (modal "¿vectores?"): el piloto eligió volar él mismo hasta la final. Abeam sin transición no recibe rumbos; al
+    /// venir hacia la final, la autorización de aproximación.
+    /// </summary>
+    [Fact]
+    public void With_own_navigation_there_are_no_vectors_and_the_approach_is_cleared_inbound()
+    {
+        var p = Make();
+        p.Session.OwnNavigation = true;
+        Assert.True(p.Session.ArrivalEndsInVectors);
+        CheckIn(p);
+        p.Ias = 190;
+        p.OnFinal(2, crossNm: 6);
+        p.AltitudeFt = p.Arrival.ApproachAltitudeFt;
+        p.Tick(2);
+        Answer(p);
+        Assert.False(p.Session.Vectoring);
+        Assert.DoesNotContain(p.Heard, h => h.Contains("vectoring"));
+        p.OnFinal(10, crossNm: 1);
+        p.AltitudeFt = p.Arrival.ApproachAltitudeFt;
+        for (var i = 0; i < 4; i++)
+        {
+            p.Now += PilotSession.WatchIntervalS;
+            p.Tick(2);
+            Answer(p);
+        }
+        Assert.Contains(p.Heard, h => h.Contains("cleared ILS"));
+    }
+
     [Fact]
     public void Too_close_to_the_arrival_ahead_the_approach_slows_the_pilot_or_gives_a_three_sixty()
     {
         var gap = 4.0;
         var p = Make(leader: () => ("A320", gap));
         CheckIn(p);
-        p.OnFinal(20, crossNm: 5);
+        p.OnFinal(17, crossNm: 5);
         p.HeadingDeg = GeoMath.NormalizeDeg(p.Course + 60);
         p.Ias = 220;
         Assert.Contains(p.Tick(2), h => h.Contains("reduce speed to 180 knots"));
@@ -713,6 +882,31 @@ public class ArrivalWatchTests
         Assert.Contains(p.Tick(2), h => h.Contains("make a three sixty turn") && h.Contains("for sequencing"));
         Answer(p);
         AssertClean(p);
+    }
+
+    /// <summary>
+    /// 0.9.8 (KLAS): pegado al de adelante, el ATC pedía 180 kt a 13 000 ft. Más lento que lo que se asigna a esa altura y
+    /// distancia no: 250 kt a 10 000 ft o más, 210 kt más abajo y lejos, 170 kt a menos de 20 NM.
+    /// </summary>
+    [Theory]
+    [InlineData(13_000, 30, 270, 250)]
+    [InlineData(13_000, 30, 255, 0)]
+    [InlineData(8_000, 30, 250, 210)]
+    [InlineData(6_000, 15, 220, 180)]
+    public void Sequencing_never_asks_for_less_than_the_speed_for_that_altitude(double altFt, double nm, double ias, int expected)
+    {
+        var p = Make(leader: () => ("A320", 4.0));
+        CheckIn(p);
+        p.OnFinal(nm, crossNm: 5);
+        p.HeadingDeg = GeoMath.NormalizeDeg(p.Course + 60);
+        p.AltitudeFt = altFt;
+        p.Ias = ias;
+        var said = p.Tick(2);
+        Assert.DoesNotContain(said, h => h.Contains("reduce speed to") && !h.Contains($"reduce speed to {expected} knots"));
+        if (expected > 0)
+            Assert.Contains(said, h => h.Contains($"reduce speed to {expected} knots"));
+        Assert.Equal(250, PilotSession.MinAssignableKt(12_000, 40));
+        Assert.Equal(170, PilotSession.MinAssignableKt(5_000, 12));
     }
 
     /// <summary>Hasta autorizado a aterrizar en la final (establecido a 8 NM).</summary>

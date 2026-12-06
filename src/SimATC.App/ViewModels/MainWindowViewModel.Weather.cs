@@ -156,6 +156,15 @@ public sealed partial class MainWindowViewModel
     private string? _runwayDeparturesFor;
     private double _runwayDepartures;
     private bool _runwayRoutesKnown;
+    private string? _runwayPlanBasis;
+    private DateTime _runwayPlanAt;
+    private double _runwayPlanDemand;
+
+    /// <summary>Tiempo mínimo (simulado) entre cambios de configuración de pistas por demanda (ADR-203: 30; 60 tras la prueba en KMIA a x16, donde la demanda de salidas saltaba de 14 a 23 y de vuelta). APROXIMADO.</summary>
+    private static readonly TimeSpan RunwayPlanHold = TimeSpan.FromMinutes(60);
+
+    /// <summary>Con una cola larga de salidas (ADR-213), la espera mínima entre cambios baja a esto. APROXIMADO.</summary>
+    private static readonly TimeSpan RunwayPlanHoldLongQueue = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Reparto automático de pistas (ADR-091) para la pista en uso, sin archivo del AIP: se calcula una vez por cambio de
@@ -180,15 +189,42 @@ public sealed partial class MainWindowViewModel
         _runwayRoutesKnown = known;
         _runwayDeparturesFor = ap.Icao;
         _runwayDepartures = departures;
+        // La cola real de salidas (ADR-213): con muchos esperando, la demanda sube a lo que hace falta para vaciarla y el
+        // reparto puede abrir otra pista de salidas sin esperar la hora entre cambios. En pasos de 8 por hora (no cambia
+        // con cada avión).
+        var queue = _engine?.DepartureQueue ?? 0;
+        var withQueue = Core.Atc.RunwayPlanner.DepartureDemandWithQueue(departures, _engine?.TakeoffsLastHour ?? 0, queue);
+        var longQueue = queue >= Core.Atc.RunwayPlanner.LongDepartureQueue;
+        if (withQueue > departures)
+            departures = Math.Ceiling(withQueue / 8) * 8;
         // Las pistas del plan del piloto en este aeropuerto pesan en el reparto (ADR-137).
         var (planDep, planArr) = PlanRunwaysAt(ap.Icao, asLoaded: true);
-        var key = $"{ap.Icao}:{cur.Label}:{known}:{Math.Round(demand / 8)}:{departures:0}:{planDep}:{planArr}";
+        // LAHSO (AIM 4-3-11): con 3 SM de visibilidad o más. El simulador no da el techo: solo la visibilidad.
+        var lahso = Weather is { } lw && Core.Atc.Lahso.WeatherAllows(lw.ParticleVisibilityM, null);
+        var key = $"{ap.Icao}:{cur.Label}:{known}:{Math.Round(demand / 8)}:{departures:0}:{planDep}:{planArr}:{lahso}";
         if (_runwayPlanFor == key)
             return _runwayPlan;
+        // Experimental 0.9.8: por la demanda sola no se cambia de configuración más de una vez cada RunwayPlanHold (en KMIA
+        // cambió 3 veces en 2 minutos a x16). Un cambio de sentido, del plan del piloto o la primera demanda real, al tiempo.
+        var basis = $"{ap.Icao}:{cur.Label}:{known}:{planDep}:{planArr}:{lahso}";
+        var now = _trafficClock.Now;
+        if (_runwayPlan is not null && basis == _runwayPlanBasis && _runwayPlanDemand > 0 && now >= _runwayPlanAt
+            && now - _runwayPlanAt < (longQueue ? RunwayPlanHoldLongQueue : RunwayPlanHold))
+            return _runwayPlan;
+        _runwayPlanBasis = basis;
+        _runwayPlanAt = now;
+        _runwayPlanDemand = demand;
         _runwayPlanFor = key;
         _runwayPlan = Core.Atc.RunwayPlanner.Plan(ap, g, cur.Ends, Weather?.WindFromTrueDeg ?? 0, Weather?.WindKt ?? 0,
-            arrivalsPerHour: demand, departuresPerHour: departures, planDeparture: planDep, planArrival: planArr);
-        Log(Tr.F("Pistas {0} ({1:0} llegadas y {2:0} salidas por hora): {3}.", ap.Icao, demand, departures, _runwayPlan.Reason));
+            arrivalsPerHour: demand, departuresPerHour: departures, planDeparture: planDep, planArrival: planArr, lahsoWeather: lahso);
+        Log(longQueue
+            ? Tr.F("Pistas {0} ({1:0} llegadas y {2:0} salidas por hora, {3} salidas esperando): {4}.", ap.Icao, demand, departures, queue, _runwayPlan.Reason)
+            : Tr.F("Pistas {0} ({1:0} llegadas y {2:0} salidas por hora): {3}.", ap.Icao, demand, departures, _runwayPlan.Reason));
+        // Las llegadas abiertas eran las del reparto anterior: el aviso y el ATIS usan las nuevas hasta el próximo contexto
+        // del director (antes decía "Ahora llegadas 09" cuando ya eran 08L).
+        _landingInUse = null;
+        _engine?.SetLinkedRunways(_runwayPlan.Linked, ap.Runways.Count);
+        _engine?.SetHoldShort(_runwayPlan.HoldShort);
         return _runwayPlan;
     }
 
@@ -480,5 +516,47 @@ public sealed partial class MainWindowViewModel
             return SelectedRunwayEnd;
         var ends = DepartureEnds;
         return ends.Count == 0 ? null : ends[_departureTurn++ % ends.Count];
+    }
+
+    /// <summary>
+    /// Cabecera de salida de un estacionado cuando hay varias abiertas (ADR-202): la del lado hacia su destino, la larga si es
+    /// pesado, el rodaje corto y repartiendo colas. Sin elección (una sola, o ninguna con ruta), default.
+    /// </summary>
+    private string? _lastDepartureChoice;
+
+    private (string Label, int Runway, bool Primary) DepartureEndFor(Core.Traffic.InjectedParked p, Core.Engine.AircraftPerformance perf, HashSet<int> occupied)
+    {
+        if (_graph is null || Airport is not { } airport || DepartureEnds is not { Count: > 1 } labels)
+            return default;
+        var ends = new List<(string Label, int Runway, bool Primary)>(labels.Count);
+        var options = new List<Core.Atc.DepartureOption>(labels.Count);
+        foreach (var label in labels)
+        {
+            var e = _runwayEnds.Find(r => r.Label == label);
+            if (e.Label is null)
+                continue;
+            var rw = airport.Runways[e.Runway];
+            var re = e.Primary ? rw.Primary : rw.Secondary;
+            var taxi = Core.Engine.DepartureAgent.Plan(p.ObjectId, "", airport, _graph, p.Aircraft.ParkingIndex, e.Runway, e.Primary, perf,
+                Core.Engine.DepartureTimings.Default, p.Aircraft.Match.Model.EngineCount, occupied)?.TaxiPath.Length;
+            var queue = 0;
+            foreach (var f in _flights.Values)
+                if (f.Runway == label && !f.Agent.Inbound && f.Agent.OnGround && f.Agent.Phase != Core.Engine.DeparturePhase.Departed)
+                    queue++;
+            ends.Add(e);
+            options.Add(new(label, re.Position, re.HeadingTrueDeg, rw.LengthM, taxi, queue));
+        }
+        var bearing = _director?.ScheduleFor(p.ObjectId) is { } next ? _director.BearingTo(airport.Icao, next.Destination) : null;
+        var heavy = p.Aircraft.Match.Model.Wake is Core.Fleet.WakeCategory.Heavy or Core.Fleet.WakeCategory.Super;
+        var k = Core.Atc.DepartureRunwayChooser.Pick(options, bearing, heavy);
+        // Para el log: el rumbo al destino y la cola y el rodaje de cada opción.
+        var sb = new System.Text.StringBuilder();
+        sb.Append(bearing is { } b ? Tr.F("destino a {0:F0}°", b) : Tr.T("destino sin rumbo"));
+        if (heavy)
+            sb.Append(Tr.T(", pesado"));
+        foreach (var o in options)
+            sb.Append($"; {o.Ident}: {(o.TaxiM is { } t ? $"{t:F0} m" : "-")}, cola {o.Queue}");
+        _lastDepartureChoice = sb.ToString();
+        return k < 0 ? default : ends[k];
     }
 }

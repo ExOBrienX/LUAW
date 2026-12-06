@@ -1,4 +1,4 @@
-using SimATC.Core.Airports;
+﻿using SimATC.Core.Airports;
 using SimATC.Core.Atc;
 using SimATC.Core.Engine;
 using SimATC.Core.Geo;
@@ -33,6 +33,20 @@ public class DepartureTests
             engine.OnFrame(new FrameInfo(1.0 / 30, 1, false));
             eachFrame?.Invoke();
         }
+    }
+
+    [Fact]
+    public void The_wait_is_counted_from_when_it_started_not_from_when_it_is_looked_at()
+    {
+        // 0.9.8, Marco: la tarjeta empezaba a contar al hacer clic. El motor lleva la espera de cada avión.
+        var (_, _, agent, _) = Setup();
+        agent.Hold = HoldKind.Traffic;
+        agent.TrackWait(100);
+        agent.TrackWait(160); // mismo motivo: sigue desde los 100 s
+        Assert.Equal(100, agent.WaitSinceS);
+        agent.Hold = HoldKind.Intersection;
+        agent.TrackWait(170); // otro motivo: empieza de nuevo
+        Assert.Equal(170, agent.WaitSinceS);
     }
 
     [Fact]

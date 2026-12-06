@@ -375,6 +375,14 @@
       "ref": "CAP 413 cap. 4",
       "variants": [ "{callsign}, runway {runway}, cleared to land" ]
     },
+    "atc.cleared_to_land_hold_short": {
+      "ref": "JO 7110.65BB 3-10-5 b ('RUNWAY (number) CLEARED TO LAND, HOLD SHORT OF RUNWAY (number)'); REQUIREMENTS §8.3b; sin equivalente OACI",
+      "variants": [ "{callsign}, runway {runway} cleared to land, hold short of runway {hold_runway}" ]
+    },
+    "pilot.readback_land_hold_short": {
+      "ref": "JO 7110.65BB 3-10-5 b (colación de la espera)",
+      "variants": [ "Runway {runway}, cleared to land, hold short of runway {hold_runway}, {callsign}" ]
+    },
     "pilot.readback_land": {
       "ref": "CAP 413 cap. 4 (colación de pista y autorización)",
       "variants": [ "Runway {runway}, cleared to land, {callsign}" ]

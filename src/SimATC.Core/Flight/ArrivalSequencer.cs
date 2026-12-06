@@ -233,7 +233,7 @@ public sealed class ArrivalSequencer
         if (leader is null)
         {
             a.SequenceSpeedKt = 0;
-            if (a.Phase == FlightPhase.Holding)
+            if (a.Phase == FlightPhase.Holding && a.HoldDescended)
                 Resume(a);
             return;
         }
@@ -245,7 +245,7 @@ public sealed class ArrivalSequencer
         var gap = Math.Max(0, timeGapNm ?? a.RemainingNm - leaderNm);
         if (a.Phase == FlightPhase.Holding)
         {
-            if (gap >= required + 4)
+            if (gap >= required + 4 && a.HoldDescended)
                 Resume(a);
             return;
         }

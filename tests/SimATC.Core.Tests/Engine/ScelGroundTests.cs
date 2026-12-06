@@ -486,31 +486,6 @@ public class ScelGroundTests
         Assert.True(closest >= GroundCoordinator.FollowGapM + TrafficEngine.DefaultUserWingspanM / 2, $"llegó a {closest:F0} m del piloto");
     }
 
-    [Theory]
-    [InlineData("35L", 0)]
-    [InlineData("17L", 0)]
-    [InlineData("35R", 0)]
-    [InlineData("17R", 0)]
-    [InlineData("35L", 6)]
-    [InlineData("17L", 6)]
-    [InlineData("35R", 6)]
-    [InlineData("17R", 6)]
-    public void TenDepartures_FromAllOverTheApron_AllTakeOff(string runway, double startAheadM)
-    {
-        TenDepartures(runway, startAheadM, flows: false);
-    }
-
-    // Lo mismo con los sentidos de circulación automáticos de la pista en uso (ADR-067).
-    [Theory]
-    [InlineData("35L")]
-    [InlineData("17L")]
-    [InlineData("35R")]
-    [InlineData("17R")]
-    public void TenDepartures_WithTaxiFlows_AllTakeOff(string runway)
-    {
-        TenDepartures(runway, 6, flows: true);
-    }
-
     /// <summary>ADR-102: flechas de sentido para el radar, paralelas a la pista (o en su contra) y sin amontonarse.</summary>
     [Fact]
     public void Flow_arrows_follow_the_parallel_taxiways_and_do_not_crowd()
@@ -530,7 +505,7 @@ public class ScelGroundTests
                              && Math.Abs(GeoMath.AngleDiffDeg(arrows[i].HeadingDeg, arrows[j].HeadingDeg)) < 45);
     }
 
-    private static void TenDepartures(string runway, double startAheadM, bool flows)
+    internal static void TenDepartures(string runway, double startAheadM, bool flows)
     {
         var h = new Harness();
         if (flows)

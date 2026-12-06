@@ -126,16 +126,8 @@ public sealed partial class MainWindowViewModel
         if (_arrival is null || !ReferenceEquals(approach, _arrivalApproach) || _arrival.Graph != _arrivalGraph
             || runway is not null && !string.Equals(_arrival.Runway, runway, StringComparison.OrdinalIgnoreCase))
         {
-            string? changedFrom = null;
             if (_arrival is not null && runway is not null && !string.Equals(_arrival.Runway, runway, StringComparison.OrdinalIgnoreCase))
-            {
                 Log(Tr.F("Llegada del piloto: pista {0} → {1} (pista en uso en {2}).", _arrival.Runway, runway, dest.Icao));
-                // No lo pidió el piloto: se le avisa con un modal (ADR-129), porque cambia su aproximación y su STAR.
-                // Solo en vuelo: en el puesto, el cambio se ve en el plan y no hace falta interrumpir (ADR-133).
-                if (_requestedRunway is null && !string.Equals(runway, p.Destination.PlannedRunway, StringComparison.OrdinalIgnoreCase)
-                    && UserState is { OnGround: false })
-                    changedFrom = _arrival.Runway;
-            }
             _arrivalApproach = approach;
             var created = ArrivalInfo.Create(dest, stations, _arrivalGraph, _arrivalAtc, runway, approach);
             // Restricciones de la STAR del plan para el descenso ("cross ARUNI FL100 or above", ADR-098).
@@ -146,41 +138,51 @@ public sealed partial class MainWindowViewModel
                 // La transición de la aproximación donde termina la STAR ("expect ILS … via BERRY", ADR-105).
                 Transition = ArrivalInfo.TransitionFor(created.Procedure, ArrivalInfo.StarEndFix(dest, p.StarIdent, p.StarTransition, created.Runway)),
             };
-            if (changedFrom is not null)
-            {
-                var now = _arrival;
-                var via = now.Transition is { } t ? Tr.F(" vía {0}", t) : "";
-                // Confirmación (ADR-131): acepta la nueva, o mantiene la suya si va en el mismo sentido y tiene aproximación.
-                var old = changedFrom;
-                var keepable = RunwayHeading(dest, old) is { } oh && RunwayHeading(dest, now.Runway) is { } nh
-                               && Math.Abs(GeoMath.AngleDiffDeg(oh, nh)) <= 90
-                               && Core.Atc.RunwayPlanner.WithApproach(dest, [old, now.Runway]).Contains(old);
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (Notice is not null)
-                        return;
-                    var text = Tr.F("{0} está usando la pista {1} para aterrizar (tenías la {2}). Tu aproximación pasa a ser ", dest.Icao, now.Runway, old)
-                               + Tr.F("{0}{1}. Revisa la llegada y la aproximación en el FMS.", now.ApproachName ?? Tr.T("la de esa pista"), via);
-                    Notice = keepable
-                        ? new NoticeDialog(Tr.F("¿Cambiar tu pista de llegada en {0}?", dest.Icao),
-                            text + Tr.F(" La {0} va en el mismo sentido: puedes mantenerla y el ATC te la dará.", old), Tr.F("Aceptar la {0}", now.Runway),
-                            () => SetPlanArrivalRunway(now.Runway, Tr.T("aceptó la pista en uso")), Tr.F("Mantener la {0}", old))
-                        {
-                            OnSecondary = () =>
-                            {
-                                _requestedRunway = old.ToUpperInvariant();
-                                _arrival = null;
-                                Log(Tr.F("Llegada del piloto: mantiene la pista {0} (no aceptó el cambio a la {1}).", old, now.Runway));
-                            },
-                        }
-                        : new NoticeDialog(Tr.F("Cambió tu pista de llegada en {0}", dest.Icao),
-                            text + Tr.F(" La {0} ya no se usa para aterrizar.", old), Tr.T("Entendido"),
-                            () => SetPlanArrivalRunway(now.Runway, Tr.T("la anterior ya no se usa")));
-                });
-            }
         }
         return _arrival;
     }
+
+    /// <summary>
+    /// El aviso de la pista de llegada (ADR-129/131; 0.9.8 desde el reloj de avisos): en vuelo, si la pista que usa el ATC no es
+    /// la del plan (SimBrief o la que aceptó), una vez por pista. Antes solo salía si la pista cambiaba en el aire: si LUAW la
+    /// eligió en tierra, o había otro aviso abierto, el piloto no se enteraba y el panel del plan quedaba con la vieja.
+    /// </summary>
+    private void ArrivalRunwayNotice()
+    {
+        if (Notice is not null || _requestedRunway is not null || Plan is not { } p || _arrival is not { } now || _arrivalAirport is not { } dest
+            || UserState is not { OnGround: false } || _session is not { Phase: >= Core.Comms.PilotPhase.EnRoute and < Core.Comms.PilotPhase.ArrivalTower }
+            || p.Destination.PlannedRunway is not { Length: > 0 } old
+            || string.Equals(now.Runway, old, StringComparison.OrdinalIgnoreCase) || !string.Equals(now.Airport.Icao, dest.Icao, StringComparison.Ordinal))
+            return;
+        var key = $"{dest.Icao}/{old}/{now.Runway}";
+        if (_noticeRunwayFor == key)
+            return;
+        _noticeRunwayFor = key;
+        var via = now.Transition is { } t ? Tr.F(" vía {0}", t) : "";
+        // Confirmación (ADR-131): acepta la nueva, o mantiene la suya si va en el mismo sentido y tiene aproximación.
+        var keepable = RunwayHeading(dest, old) is { } oh && RunwayHeading(dest, now.Runway) is { } nh
+                       && Math.Abs(GeoMath.AngleDiffDeg(oh, nh)) <= 90
+                       && Core.Atc.RunwayPlanner.WithApproach(dest, [old, now.Runway]).Contains(old);
+        var text = Tr.F("{0} está usando la pista {1} para aterrizar (tenías la {2}). Tu aproximación pasa a ser ", dest.Icao, now.Runway, old)
+                   + Tr.F("{0}{1}. Revisa la llegada y la aproximación en el FMS.", now.ApproachName ?? Tr.T("la de esa pista"), via);
+        Notice = keepable
+            ? new NoticeDialog(Tr.F("¿Cambiar tu pista de llegada en {0}?", dest.Icao),
+                text + Tr.F(" La {0} va en el mismo sentido: puedes mantenerla y el ATC te la dará.", old), Tr.F("Aceptar la {0}", now.Runway),
+                () => SetPlanArrivalRunway(now.Runway, Tr.T("aceptó la pista en uso")), Tr.F("Mantener la {0}", old))
+            {
+                OnSecondary = () =>
+                {
+                    _requestedRunway = old.ToUpperInvariant();
+                    _arrival = null;
+                    Log(Tr.F("Llegada del piloto: mantiene la pista {0} (no aceptó el cambio a la {1}).", old, now.Runway));
+                },
+            }
+            : new NoticeDialog(Tr.F("Cambió tu pista de llegada en {0}", dest.Icao),
+                text + Tr.F(" La {0} ya no se usa para aterrizar.", old), Tr.T("Entendido"),
+                () => SetPlanArrivalRunway(now.Runway, Tr.T("la anterior ya no se usa")));
+    }
+
+    private string? _noticeRunwayFor;
 
     /// <summary>
     /// QNH del destino: la presión a nivel del mar donde está el avión, solo cerca del destino (el simulador da el clima en

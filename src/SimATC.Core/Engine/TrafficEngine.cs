@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using SimATC.Core.Atc;
 using SimATC.Core.Flight;
@@ -19,7 +19,7 @@ public readonly record struct AgentSnapshot(uint ObjectId, string Callsign, GeoP
     double AglFt, double SpeedKt, DeparturePhase Phase, HoldKind Hold = HoldKind.None, string? HoldFor = null,
     double ThrottlePercent = 0, int RunwayIndex = -1, bool Airborne = false, bool Virtual = false, double AltitudeFt = 0,
     string? Destination = null, string? Origin = null, string? Type = null, double WingspanM = 0, int Engines = 2,
-    RunwayHold RunwayHold = RunwayHold.None, double HoldLeftS = double.NaN);
+    RunwayHold RunwayHold = RunwayHold.None, double HoldLeftS = double.NaN, double WaitingS = 0);
 
 /// <summary>
 /// Tiempo de CPU del motor por cuadro del simulador (µs) y totales, para el panel Diagnóstico. El cuadro se divide en
@@ -319,6 +319,162 @@ public sealed class TrafficEngine
     /// <summary>Un cuadro que tarda más que esto se anota en el log con su desglose (µs).</summary>
     public const double SlowFrameUs = 10_000;
     private long _frames;
+
+    // Vigilante (rama experimental 0.9.8): en qué parte del cuadro va el motor y con qué avión, para el log si se traba.
+    // Solo se escriben referencias a textos fijos y al avión: sin asignaciones en el tick.
+    private volatile string _stage = "";
+    private volatile object? _stageSubject;
+    private long _frameStartTs;
+    private long _lastFrameEndTs;
+    private bool _stallLogged;
+    private long _lastTickTs;
+    private double _lastFrameRate;
+    private bool _lastFramePaused;
+    private bool _noTickLogged;
+
+    private void Stage(string stage, object? subject = null)
+    {
+        // Tiempo por etapa (ADR-213): lo que pasó desde la etapa anterior se le suma a esa; sin asignaciones.
+        var now = Stopwatch.GetTimestamp();
+        if (_stageIndex >= 0)
+        {
+            _stageTicks[_stageIndex] += now - _stageStartTs;
+            _stageTotalTicks[_stageIndex] += now - _stageStartTs;
+        }
+        _stageIndex = -1;
+        for (var i = 0; i < StageNames.Length; i++)
+        {
+            if (ReferenceEquals(StageNames[i], stage) || string.Equals(StageNames[i], stage, StringComparison.Ordinal))
+            {
+                _stageIndex = i;
+                break;
+            }
+        }
+        _stageStartTs = now;
+        _stage = stage;
+        _stageSubject = subject;
+    }
+
+    // Etapas del cuadro que se miden (ADR-213: en KMIA a x16 la lógica subió a 5,5 ms por tick y no se sabía dónde).
+    private static readonly string[] StageNames =
+    [
+        "inicio del cuadro", "cambios de ruta", "secuencia de llegadas", "control en tierra", "radio", "avión en tierra", "vuelo",
+        "poses en tierra", "vuelos en el aire", "alturas y foto",
+    ];
+    private readonly long[] _stageTicks = new long[StageNames.Length];
+    private readonly long[] _stageTotalTicks = new long[StageNames.Length];
+    private int _stageIndex = -1;
+    private long _stageStartTs;
+
+    // Resumen de rendimiento por minuto real (ADR-213): reemplaza una línea por cuadro lento (4942 en 13 min a x16).
+    private long _minuteStartTs;
+    private int _minuteFrames;
+    private int _minuteSlow;
+    private int _minuteTicks;
+    private double _minuteMaxUs;
+    private double _minuteLogicUs;
+
+    /// <summary>Un cuadro que tarda más que esto se anota en el log enseguida, con su desglose (µs).</summary>
+    public const double VerySlowFrameUs = 100_000;
+
+    /// <summary>Las etapas que más pesaron, en % del tiempo medido (para el log y el Headless).</summary>
+    private static string StageShares(long[] ticks)
+    {
+        long total = 0;
+        foreach (var t in ticks)
+            total += t;
+        if (total <= 0)
+            return "-";
+        var used = new bool[ticks.Length];
+        var parts = new List<string>(3);
+        for (var k = 0; k < 3; k++)
+        {
+            var best = -1;
+            for (var i = 0; i < ticks.Length; i++)
+            {
+                if (!used[i] && (best < 0 || ticks[i] > ticks[best]))
+                    best = i;
+            }
+            if (best < 0 || ticks[best] == 0)
+                break;
+            used[best] = true;
+            parts.Add($"{Tr.T(StageNames[best])} {100.0 * ticks[best] / total:0} %");
+        }
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>Las etapas que más pesaron desde que arrancó el motor (Headless).</summary>
+    public string StageSummary() => StageShares(_stageTotalTicks);
+
+    private void MinuteSummary(double us, double logic, int ticks)
+    {
+        var now = Stopwatch.GetTimestamp();
+        if (_minuteStartTs == 0)
+            _minuteStartTs = now;
+        _minuteFrames++;
+        _minuteTicks += ticks;
+        _minuteLogicUs += logic;
+        if (us > SlowFrameUs)
+            _minuteSlow++;
+        if (us > _minuteMaxUs)
+            _minuteMaxUs = us;
+        if (Stopwatch.GetElapsedTime(_minuteStartTs, now).TotalSeconds < 60)
+            return;
+        if (_minuteSlow > 0)
+            _log(Tr.F("Rendimiento del último minuto: {0} cuadros lentos de {1} (máx. {2:0} ms); lógica {3:0.0} ms por tick, {4:0.0} ticks por cuadro; {5} en tierra, {6} en el aire ({7} en el simulador). Lo que más pesa: {8}.",
+                _minuteSlow, _minuteFrames, _minuteMaxUs / 1000, _minuteTicks > 0 ? _minuteLogicUs / _minuteTicks / 1000 : 0,
+                (double)_minuteTicks / _minuteFrames, _agents.Count, _air.Count, InjectedAirborneCount, StageShares(_stageTicks)));
+        Array.Clear(_stageTicks);
+        (_minuteStartTs, _minuteFrames, _minuteSlow, _minuteTicks, _minuteMaxUs, _minuteLogicUs) = (now, 0, 0, 0, 0, 0);
+    }
+
+    /// <summary>
+    /// Lo llama la UI cada tanto (cualquier hilo): si un cuadro lleva más de <paramref name="limitS"/> s sin terminar, devuelve
+    /// en qué etapa y con qué avión quedó (una vez por traba); si el simulador dejó de mandar cuadros, también lo dice.
+    /// </summary>
+    public string? CheckStall(double limitS)
+    {
+        var start = Interlocked.Read(ref _frameStartTs);
+        var now = Stopwatch.GetTimestamp();
+        if (start != 0)
+        {
+            var s = Stopwatch.GetElapsedTime(start, now).TotalSeconds;
+            if (s < limitS || _stallLogged)
+                return null;
+            _stallLogged = true;
+            var who = _stageSubject switch
+            {
+                DepartureAgent d => $"{d.Callsign} ({d.Phase})",
+                AirborneAgent f => $"{f.Callsign} ({f.Phase})",
+                _ => "-",
+            };
+            return Tr.F("Motor trabado {0:F0} s en un cuadro: etapa {1}, avión {2}, {3} en tierra y {4} en el aire.", s, _stage, who, _agents.Count, _air.Count);
+        }
+        var last = Interlocked.Read(ref _lastFrameEndTs);
+        if (last == 0 || _stallLogged)
+            return null;
+        var idle = Stopwatch.GetElapsedTime(last, now).TotalSeconds;
+        if (idle < limitS)
+        {
+            // Llegan cuadros pero el reloj no avanza (prueba de Marco en KMIA: tráfico quieto sin traba ni pausa en el log).
+            var tick = Interlocked.Read(ref _lastTickTs);
+            if (tick == 0)
+                return null;
+            var still = Stopwatch.GetElapsedTime(tick, now).TotalSeconds;
+            if (still < limitS * 2)
+            {
+                _noTickLogged = false;
+                return null;
+            }
+            if (_noTickLogged)
+                return null;
+            _noTickLogged = true;
+            return Tr.F("El motor recibe cuadros pero no avanza hace {0:F0} s: velocidad del simulador {1}, pausa {2}, tráfico congelado {3}.",
+                still, _lastFrameRate, _lastFramePaused, _paused);
+        }
+        _stallLogged = true;
+        return Tr.F("El simulador no manda cuadros hace {0:F0} s (el motor está libre; último paso {1}).", idle, _stage);
+    }
     private int _reroutesDone;
     private volatile int _reroutesTotal;
 
@@ -336,8 +492,18 @@ public sealed class TrafficEngine
                 ArrivalEvent.GoAround => ArrivalCall.GoAround,
                 _ => (ArrivalCall?)null,
             };
+            // LAHSO: la autorización lleva "hold short of runway (otra)" y el avión sale antes del cruce (si el director no
+            // se lo dejó así al asignarle la pista, se hace aquí; si no alcanza, aterriza normal).
+            string? holdShort = null;
+            if (e == ArrivalEvent.ClearedToLand && f.Landing is { } cl)
+            {
+                if (cl.HoldShortOf is null && HoldShortRuleFor(cl.Ident) is { } h
+                    && Atc.Lahso.Restrict(cl, h.LimitM, FlightPlanner.MinRolloutM(f.Category), h.HoldRunway) is { } restricted)
+                    f.HoldShort(restricted);
+                holdShort = f.Landing?.HoldShortOf;
+            }
             if (call is { } c)
-                Radio.QueueArrival(f.TrackId, f.Callsign, f.Landing?.Ident, c);
+                Radio.QueueArrival(f.TrackId, f.Callsign, f.Landing?.Ident, c, holdShort);
             // Quién ocupaba la pista (ADR-091: para saber por qué hubo motor y al aire).
             if (e == ArrivalEvent.GoAround && f.Landing is { } gl)
             {
@@ -351,7 +517,7 @@ public sealed class TrafficEngine
             // Espera sobre un fijo con nombre (ADR-076): fijo, altitud y una demora estimada (10 min, APROXIMADO).
             if (e == ArrivalEvent.Holding && f.HoldFixName.Length > 0)
                 Radio.QueueArrival(f.TrackId, f.Callsign, f.Landing?.Ident, ArrivalCall.Hold,
-                    $"{f.HoldFixName}|{Math.Round(f.AltitudeFt / 100) * 100:0}|10");
+                    $"{f.HoldFixName}|{(double.IsNaN(f.HoldAltitudeFt) ? Math.Round(f.AltitudeFt / 100) * 100 : f.HoldAltitudeFt):0}|10");
         };
         _runwayOccupied = RunwayOccupied;
         _sequencer.ClearInS = RunwayClearInS;
@@ -425,6 +591,26 @@ public sealed class TrafficEngine
     /// <summary>Se dispara cuando un avión termina (retirado del simulador).</summary>
     public event Action<uint>? AgentRemoved;
 
+    private volatile Atc.HoldShortRule[] _holdShort = [];
+
+    /// <summary>Pistas de llegada que esperan antes de otra (LAHSO, del reparto), desde cualquier hilo.</summary>
+    public void SetHoldShort(IReadOnlyList<Atc.HoldShortRule> rules) => _holdShort = [.. rules];
+
+    private Atc.HoldShortRule? HoldShortRuleFor(string ident)
+    {
+        var rules = _holdShort;
+        for (var i = 0; i < rules.Length; i++)
+        {
+            if (string.Equals(rules[i].Ident, ident, StringComparison.OrdinalIgnoreCase))
+                return rules[i];
+        }
+        return null;
+    }
+
+    /// <summary>Pistas dependientes del reparto (experimental 0.9.8), desde cualquier hilo: la Torre las coordina.</summary>
+    public void SetLinkedRunways(IReadOnlyList<(int A, int B, bool BothDepartures)> pairs, int runwayCount) =>
+        _control.Tower.SetLinkedRunways(pairs, runwayCount);
+
     /// <summary>Agrega una salida (desde cualquier hilo; entra en el próximo cuadro).</summary>
     public void Add(DepartureAgent agent) => _incoming.Enqueue(agent);
 
@@ -463,8 +649,14 @@ public sealed class TrafficEngine
         var gen2 = GC.CollectionCount(2);
         var start = Stopwatch.GetTimestamp();
         _logicEnd = start;
+        _stallLogged = false;
+        Interlocked.Exchange(ref _frameStartTs, start);
+        Stage("inicio del cuadro");
         Frame(frame);
         var end = Stopwatch.GetTimestamp();
+        Interlocked.Exchange(ref _frameStartTs, 0);
+        Interlocked.Exchange(ref _lastFrameEndTs, end);
+        Stage("fin del cuadro");
         var us = Stopwatch.GetElapsedTime(start, end).TotalMicroseconds;
         var logic = Stopwatch.GetElapsedTime(start, _logicEnd).TotalMicroseconds;
         var bridge = us - logic;
@@ -478,10 +670,12 @@ public sealed class TrafficEngine
             _maxUs = us;
         Interlocked.Increment(ref _frames);
         if (us > SlowFrameUs)
+            _slowFrames++;
+        MinuteSummary(us, logic, _lastTicks);
+        if (us > VerySlowFrameUs)
         {
             // Solo en un cuadro lento (asigna el texto): dice si fue la lógica, SimConnect o un cuadro con muchos ticks
             // de recuperación (el simulador se trabó y el reloj se puso al día).
-            _slowFrames++;
             // Si hubo recolección de memoria de .NET en este cuadro, la pausa pudo ser suya y no de SimConnect.
             var gcs = GC.CollectionCount(0) - gen0;
             var full = GC.CollectionCount(2) - gen2;
@@ -561,8 +755,10 @@ public sealed class TrafficEngine
         var paused = frame.Paused || _paused;
 
         SimRate = frame.SimRate;
+        Stage("cambios de ruta");
         while (_reroutes.TryDequeue(out var rr))
         {
+            _stageSubject = rr.Agent;
             if (!_air.Contains(rr.Agent))
                 continue;
             if (rr.Stand == -3)
@@ -603,6 +799,10 @@ public sealed class TrafficEngine
         }
         var ticks = _clock.Advance(frame.RealSeconds, frame.SimRate, paused);
         _lastTicks = ticks;
+        _lastFrameRate = frame.SimRate;
+        _lastFramePaused = paused;
+        if (ticks > 0)
+            Interlocked.Exchange(ref _lastTickTs, Stopwatch.GetTimestamp());
         GroundObstacle? user = _hasUser && _userOnGround ? new GroundObstacle(_userPosition, _userHeading, UserWingspanM, _userSpeedKt) : null;
         _control.Tower.PilotPosition = _hasUser ? _userPosition : null;
         for (var t = 0; t < ticks; t++)
@@ -641,6 +841,7 @@ public sealed class TrafficEngine
                     }
                 }
             }
+            Stage("secuencia de llegadas");
             if (++_sequenceTick % 5 == 0)
             {
                 _sequencer.Update(_air, _runwayOccupied, pilotArrival);
@@ -653,19 +854,30 @@ public sealed class TrafficEngine
                 EnrouteSpacing.Update(_air);
             }
             // Primero el control (autorizaciones y límites) y la radio (que las dice), después cada avión avanza respetándolo.
+            Stage("control en tierra");
             _control.Update(_agents, user, SimClock.TickSeconds);
+            for (var i = 0; i < _agents.Count; i++)
+                _agents[i].TrackWait(_clock.SimTime);
+            Stage("radio");
             Radio.Update(_agents, _clock.SimTime - (ticks - 1 - t) * SimClock.TickSeconds, user);
             for (var i = 0; i < _agents.Count; i++)
             {
                 try
                 {
+                    Stage("avión en tierra", _agents[i]);
                     _agents[i].Step(SimClock.TickSeconds);
                     // ADR-182: el aviso de "liberó la pista" cuando la cola ya está fuera (antes se decía al empezar a salir y la Torre
                     // seguía viéndolo en la pista: parecía un motor y al aire sin motivo).
                     if (_agents[i] is { Inbound: true, Phase: DeparturePhase.Taxi, RunwayVacatedLogged: false, OnRunwayInbound: false } v)
                     {
                         v.RunwayVacatedLogged = true;
+                        _landings.Record(_clock.SimTime);
                         _log(Tr.F("{0}: liberó la pista.", v.Callsign));
+                    }
+                    else if (_agents[i] is { Inbound: false, Phase: DeparturePhase.Climb, TakeoffCounted: false } up)
+                    {
+                        up.TakeoffCounted = true;
+                        _takeoffs.Record(_clock.SimTime);
                     }
                 }
                 catch (Exception ex)
@@ -697,11 +909,13 @@ public sealed class TrafficEngine
         }
 
         _logicEnd = Stopwatch.GetTimestamp();
+        Stage("poses en tierra");
         var alpha = _clock.Alpha;
         for (var i = _agents.Count - 1; i >= 0; i--)
         {
             var a = _agents[i];
             // Salida en el aire: sigue como vuelo en ruta con el mismo objeto (etapa 6).
+            _stageSubject = a;
             if (a.Phase == DeparturePhase.Climb && a.AglFt >= AirborneHandoffAglFt && DepartureHandoff?.Invoke(a) is { } flight)
             {
                 a.MarkDeparted(); // la Torre ya no lo espera para separar la siguiente salida
@@ -773,7 +987,9 @@ public sealed class TrafficEngine
             _sent[i] = (lights, engines);
         }
 
+        Stage("vuelos en el aire");
         UpdateFlights(frame, alpha);
+        Stage("alturas y foto");
 
         // Llegadas en final: la altura real del suelo 4 veces por segundo (para la pista real y la enderezada).
         _finalAltitudeTimer += frame.RealSeconds;
@@ -830,6 +1046,7 @@ public sealed class TrafficEngine
     {
         try
         {
+            Stage("vuelo", f);
             f.Step(dt);
         }
         catch (Exception ex)
@@ -1303,7 +1520,48 @@ public sealed class TrafficEngine
         for (var i = 0; i < _agents.Count; i++)
             reroutes += _agents[i].Reroutes;
         _reroutesTotal = reroutes;
+        // Otro aeropuerto activo: la cuenta empieza de cero (0.9.8: SCIE mostraba "16 aterrizaron" en la última hora, los de SCEL).
+        if (!string.Equals(_movementsFor, ActiveAirportIcao, StringComparison.OrdinalIgnoreCase))
+        {
+            _movementsFor = ActiveAirportIcao;
+            _landings.Clear();
+            _takeoffs.Clear();
+        }
+        _landingsLastHour = _landings.CountSince(_clock.SimTime);
+        _takeoffsLastHour = _takeoffs.CountSince(_clock.SimTime);
+        var queue = 0;
+        for (var i = 0; i < _agents.Count; i++)
+        {
+            var a = _agents[i];
+            if (!a.Inbound && (a.Phase is DeparturePhase.HoldingShort or DeparturePhase.LineUp or DeparturePhase.LinedUp
+                               || (a.Phase == DeparturePhase.Taxi && a.SpeedKt < 1)))
+                queue++;
+        }
+        _departureQueue = queue;
     }
+
+    // Aterrizajes (liberó la pista) y despegues del aeropuerto activo, en tiempo simulado: a x8 una hora pasa en 7,5 min.
+    private readonly MovementCounter _landings = new();
+
+    /// <summary>De qué aeropuerto activo son <see cref="_landings"/> y <see cref="_takeoffs"/>.</summary>
+    private string? _movementsFor;
+    private readonly MovementCounter _takeoffs = new();
+    private volatile int _landingsLastHour;
+    private volatile int _takeoffsLastHour;
+
+    /// <summary>Aterrizajes en el aeropuerto activo en la última hora simulada (desde cualquier hilo).</summary>
+    public int LandingsLastHour => _landingsLastHour;
+
+    /// <summary>Despegues del aeropuerto activo en la última hora simulada (desde cualquier hilo).</summary>
+    public int TakeoffsLastHour => _takeoffsLastHour;
+
+    private volatile int _departureQueue;
+
+    /// <summary>
+    /// Salidas esperando para despegar (detenidas rodando, en el punto de espera o alineadas), desde cualquier hilo: con una
+    /// cola larga el reparto abre otra pista de salidas (ADR-213).
+    /// </summary>
+    public int DepartureQueue => _departureQueue;
 
     private static DeparturePhase PhaseOf(FlightPhase p) => p switch
     {
@@ -1333,7 +1591,7 @@ public sealed class TrafficEngine
             }
             snap[i] = new AgentSnapshot(a.ObjectId, a.Callsign, p.Position, p.HeadingTrueDeg, a.AglFt, a.SpeedKt, a.Phase,
                 a.Hold, holdFor, a.ThrottlePercent, a.RunwayIndex, Type: a.TypeDesignator, WingspanM: a.WingspanM, Engines: a.EngineCount,
-                RunwayHold: a.RunwayHold, HoldLeftS: a.HoldLeftS);
+                RunwayHold: a.RunwayHold, HoldLeftS: a.HoldLeftS, WaitingS: Math.Max(0, _clock.SimTime - a.WaitSinceS));
             _snapshotRefs[i] = a;
         }
         for (var i = 0; i < _air.Count; i++)

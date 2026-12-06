@@ -623,6 +623,36 @@ public class PilotSessionTests
         Assert.Null(s.NextStep().Station);
     }
 
+    // 0.9.8 (reporte de un usuario): tras "repita" el ATC no se queda pegado: la nueva colación se acepta y el vuelo sigue.
+    [Fact]
+    public void After_say_again_the_new_readback_is_accepted_and_the_flight_goes_on()
+    {
+        var (s, _) = Session();
+        s.OnPilotMessage("LAN205 request clearance to SCIE", Delivery, 0);
+        var sq = s.Clearance!.Squawk.ToString("0000");
+        var readback = $"Cleared to SCIE via GELU5B, runway 17R, climb FL100, squawk {sq}, after departure Santiago Approach 119.7, LAN205";
+        // Pide que se la repitan antes de colacionar: misma autorización, nada nuevo.
+        Assert.Contains($"squawk {sq}", s.OnPilotMessage("say again, LAN205", Delivery, 5).Single().Text);
+        Assert.All(s.OnPilotMessage(readback, Delivery, 10), t => Assert.DoesNotContain("say again", t.Text));
+        Assert.True(s.LastReadbackAccepted);
+        Assert.Equal(PilotPhase.Cleared, s.Phase);
+        // Y otra vez después de colacionarla: la repite, la vuelve a colacionar y pasa a Ground sin quedar esperando.
+        s.OnPilotMessage("say again, LAN205", Delivery, 20);
+        Assert.All(s.OnPilotMessage(readback, Delivery, 25), t => Assert.DoesNotContain("say again", t.Text)); // a lo más "correct"
+        Assert.True(s.LastReadbackAccepted);
+        Assert.Contains("pushback approved", s.OnPilotMessage("Santiago Ground, LAN205, request pushback", Ground, 30).Single().Text);
+    }
+
+    // 0.9.8 (SCEL, log de Marco): "confirme autorización" cruzado con la autorización recién dicha no la repite; más tarde sí.
+    [Fact]
+    public void Confirm_right_after_an_instruction_does_not_repeat_it()
+    {
+        var (s, _) = Session();
+        var given = s.OnPilotMessage("LAN205 request clearance to SCIE", Delivery, 0).Single().Text;
+        Assert.Empty(s.OnPilotMessage("Santiago Delivery, LAN205, confirm clearance", Delivery, 5));
+        Assert.Equal(given, s.OnPilotMessage("Santiago Delivery, LAN205, confirm clearance", Delivery, 5 + PilotSession.ConfirmRepeatAfterS + 5).Single().Text);
+    }
+
     // ADR-137: el piloto vuelve a cargar el plan del mismo vuelo ya autorizado: la sesión sigue donde estaba.
     [Fact]
     public void Reloading_the_same_flight_keeps_the_clearance_and_uses_the_new_plan()

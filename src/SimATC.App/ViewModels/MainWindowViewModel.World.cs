@@ -451,9 +451,16 @@ public partial class MainWindowViewModel
                     : Tr.F("{0}: baja la demanda: llegadas solo por {1}.", ap.Icao, string.Join("/", landing)));
         }
         _landingInUse = landing; // las de llegada abiertas ahora (ATIS y avisos, ADR-102)
+        // La del activo queda guardada: al pasar a otro aeropuerto, sus llegadas siguen por ella y no por la alineada con el nuevo.
+        if (Airport is { } act && landing.Count > 0)
+            _knownRunways[act.Icao] = landing[0];
         return new DirectorContext(Airport, _graph, runway, UserState?.Position ?? Airport!.Reference, _trafficClock.Now, parked, busy,
-            EffectiveDensity, LandingRunways: landing, DepartureRunways: DepartureEnds);
+            EffectiveDensity, LandingRunways: landing, DepartureRunways: DepartureEnds, HoldShort: _runwayPlan?.HoldShort,
+            KnownRunways: new Dictionary<string, string>(_knownRunways));
     }
+
+    /// <summary>Pista de llegada conocida de otros aeropuertos (METAR del destino, último activo), para el director (0.9.8).</summary>
+    private readonly Dictionary<string, string> _knownRunways = new(StringComparer.OrdinalIgnoreCase);
 
     // Llegadas paralelas en curso (ADR-082), con histéresis.
     private bool _parallelArrivals;

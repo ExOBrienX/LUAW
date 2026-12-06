@@ -13,6 +13,12 @@ public enum MissingKind
 
     /// <summary>Tiene libreas, pero de otros tipos: alguno se estacionó con un modelo genérico o de un tipo parecido.</summary>
     SomeGeneric,
+
+    /// <summary>Su única librea es una pintura antigua ("Historical"): se usa igual (ADR-201).</summary>
+    OldLivery,
+
+    /// <summary>Solo tiene aviones blancos de relleno ("STUB"), sin su librea (ADR-201).</summary>
+    Placeholder,
 }
 
 /// <param name="SharePct">Su parte de los vuelos del aeropuerto (%).</param>
@@ -49,8 +55,13 @@ public static class MissingModels
                 if (p.Match.Kind != MatchKind.AirlineLivery)
                     generic++;
             }
-            if (!matcher.HasLivery(a.Icao))
+            // Que diga qué encontró (ADR-201, PANC: "no liveries installed" con la de Ravn instalada como "Historical").
+            if (matcher.OnlyPlaceholders(a.Icao))
+                result.Add(new MissingAirline(a.Icao, share, MissingKind.Placeholder, mine));
+            else if (!matcher.HasLivery(a.Icao))
                 result.Add(new MissingAirline(a.Icao, share, mine > 0 ? MissingKind.Generic : MissingKind.NotParked, mine));
+            else if (matcher.OnlyOldLivery(a.Icao))
+                result.Add(new MissingAirline(a.Icao, share, MissingKind.OldLivery, mine));
             else if (generic > 0)
                 result.Add(new MissingAirline(a.Icao, share, MissingKind.SomeGeneric, mine));
             if (result.Count >= max)

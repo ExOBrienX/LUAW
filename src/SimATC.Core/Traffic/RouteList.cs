@@ -21,7 +21,10 @@ public sealed record RouteAirline(
     IReadOnlyList<string>? Future = null)
 {
     /// <summary>Largo (NM) de sus tramos desde el aeropuerto; vacío si no se conoce (ADR-166: el tipo tiene que alcanzar).</summary>
-    public IReadOnlyList<double> LegsNm { get; init; } = [];
+    /// El JSON generado pone null cuando el archivo no trae el campo (data/routes/SCEL.json): se guarda como lista vacía.
+    public IReadOnlyList<double> LegsNm { get => _legsNm; init => _legsNm = value ?? []; }
+
+    private readonly IReadOnlyList<double> _legsNm = [];
 
     /// <summary>¿De otro país que el aeropuerto? (ADR-180: si además es chica ahí, estaciona uno solo.)</summary>
     public bool Foreign { get; init; }

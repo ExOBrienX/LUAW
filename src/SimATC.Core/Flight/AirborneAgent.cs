@@ -72,6 +72,9 @@ public sealed record LandingRunway(int RunwayIndex, bool PrimaryEnd, string Iden
     /// <summary>Velocidad al llegar al inicio del viraje de salida (kt).</summary>
     public double ExitSpeedKt { get; init; } = AirborneAgent.ExitSpeedKt;
 
+    /// <summary>La pista antes de la que espera (LAHSO: solo salidas antes del cruce), o null.</summary>
+    public string? HoldShortOf { get; init; }
+
     /// <summary>La misma pista con otra salida (ADR-092: la prevista tenía tráfico de frente).</summary>
     public LandingRunway WithExit(RunwayExit e) => With(e);
 
@@ -294,6 +297,13 @@ public sealed class AirborneAgent
 
     /// <summary>Pista de aterrizaje (en el aeropuerto cargado o en su destino), o null si va directo.</summary>
     public LandingRunway? Landing { get; private set; }
+
+    /// <summary>La misma pista con solo las salidas antes del cruce (LAHSO), antes de tocar tierra.</summary>
+    public void HoldShort(LandingRunway restricted)
+    {
+        if (Landing is { } l && l.RunwayIndex == restricted.RunwayIndex && Phase is not FlightPhase.Rollout and not FlightPhase.Landed)
+            Landing = restricted;
+    }
 
     /// <summary>Elevación del final de la ruta (umbral de la pista o aeropuerto de destino).</summary>
     public double EndElevationFt { get; set; }
@@ -559,6 +569,21 @@ public sealed class AirborneAgent
                 break;
             }
         }
+        // Altitud de la espera: la que su descenso pide en el fijo (nunca más arriba de donde está). Antes esperaba nivelado y,
+        // con el fijo cerca de la pista, salía de la espera 7700 ft sobre la senda e hizo motor y al aire (ETH3518, KMIA
+        // 2026-12-02, fijo BILZZ de la RNAV Y 08L).
+        var fixRemainingM = RemainingM - GeoMath.DistanceM(_pos, _holdFix);
+        for (var j = _target; j < _path.Count && HoldFixName.Length > 0; j++)
+        {
+            if (_path[j].Name == HoldFixName)
+            {
+                fixRemainingM = _path[j].RemainingM;
+                break;
+            }
+        }
+        HoldAltitudeFt = Math.Min(_alt, Math.Ceiling(HoldAltitudeFor(fixRemainingM) / 1000) * 1000);
+        if (!double.IsNaN(ClearedAltitudeFt))
+            ClearedAltitudeFt = Math.Min(ClearedAltitudeFt, HoldAltitudeFt);
         _holdInboundDeg = GeoMath.InitialBearingDeg(_pos, _holdFix);
         _holdLeg = HoldLeg.Inbound;
         _holdLegS = 0;
@@ -630,6 +655,7 @@ public sealed class AirborneAgent
         if (ControlledArrival || !Reroute(path, landing))
             return false;
         ControlledArrival = true;
+        LandsWithoutAtc = false; // marcado cuando su destino no era el activo: ahora rueda a su puesto (0.9.8, SCIE)
         StandIndex = stand;
         RadioStage = 0;
         ClearedAltitudeFt = Math.Floor(_alt / 1000) * 1000;
@@ -650,6 +676,7 @@ public sealed class AirborneAgent
             return false;
         Landing = landing;
         ControlledArrival = true;
+        LandsWithoutAtc = false; // ídem: si no, desaparecía al aterrizar (0.9.8, SCIE)
         StandIndex = stand;
         RadioStage = 0;
         if (RemainingNm > HoldLevelBeyondNm && Phase is FlightPhase.Cruise or FlightPhase.Descent)
@@ -705,6 +732,25 @@ public sealed class AirborneAgent
         _tasKt = Math.Max(_tasKt, 160);
         _pos = GeoMath.Destination(_pos, _heading, _tasKt * KtToMs * dt);
     }
+
+    /// <summary>Altitud de la espera (ft), la que dice el ATC al mandarlo a esperar.</summary>
+    public double HoldAltitudeFt { get; private set; } = double.NaN;
+
+    /// <summary>
+    /// Altitud para empezar desde un punto a <paramref name="remainingM"/> del final de la ruta: como el descenso normal
+    /// (1500 ft sobre el destino a 5 NM y 300 ft por NM más lejos), sin pasar de su crucero.
+    /// </summary>
+    private double HoldAltitudeFor(double remainingM) =>
+        Math.Min(CruiseAltFt, EndElevationFt + 1500 + Math.Max(0, remainingM / UnitConversions.MetersPerNauticalMile - 5) * 300);
+
+    /// <summary>Margen (ft) sobre la altitud de la espera con el que ya puede seguir hacia la pista (ADR-213). APROXIMADO.</summary>
+    public const double HoldExitMarginFt = 500;
+
+    /// <summary>
+    /// ¿Ya bajó en la espera hasta su altitud? Hasta entonces sigue esperando aunque haya hueco (ADR-213: LAE2864, KMIA
+    /// 2026-12-02, salió de la espera sobre BILZZ a los ~3 min y llegó 3700 ft sobre la senda: motor y al aire).
+    /// </summary>
+    public bool HoldDescended => double.IsNaN(HoldAltitudeFt) || _alt <= HoldAltitudeFt + HoldExitMarginFt;
 
     public void ResumeFromHolding()
     {
@@ -860,8 +906,11 @@ public sealed class AirborneAgent
                 targetVs = 2000;
                 break;
             case FlightPhase.Cruise:
-            case FlightPhase.Holding:
                 targetVs = 0;
+                break;
+            case FlightPhase.Holding:
+                // Baja a la altitud de la espera (la del descenso en el fijo); nunca sube.
+                targetVs = !double.IsNaN(HoldAltitudeFt) && _alt > HoldAltitudeFt + 100 ? -Math.Min(_perf.DescentFpm, (_alt - HoldAltitudeFt) * 2) : 0;
                 break;
             case FlightPhase.Final:
             {

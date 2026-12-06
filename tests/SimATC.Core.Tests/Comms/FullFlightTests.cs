@@ -371,6 +371,32 @@ public class FullFlightTests
         Assert.All(list, r => Assert.True(r.MinFt > 0 && r.Fix.Length > 0));
     }
 
+    /// <summary>
+    /// 0.9.8 (KATL SITTH3): una restricción "a 12000" (exacta) también es piso para el ATC. Sin ella, el ATC dejaba al piloto
+    /// en 14000 aunque la carta bajara a 12000, y le decía "ascienda" cuando su FMS seguía la STAR.
+    /// </summary>
+    [Fact]
+    public void Star_restrictions_include_the_at_altitudes()
+    {
+        foreach (var icao in new[] { "SCEL", "KMIA", "KEWR", "LEMD", "EGKK", "EGCC" })
+        {
+            var ap = Load(icao);
+            foreach (var star in ap.Arrivals)
+            {
+                foreach (var rwy in ap.Runways.SelectMany(r => new[] { r.Primary.Ident, r.Secondary.Ident }))
+                {
+                    var at = SimATC.Core.Plan.ProcedureGeometry.StarLegs(star, rwy, null)
+                        .FirstOrDefault(l => l.AltitudeConstraint == AltitudeConstraint.At && l.FixIcao.Length > 0 && l.Altitude1Ft > 0);
+                    if (at is null)
+                        continue;
+                    Assert.Contains(ArrivalInfo.RestrictionsFor(ap, star.Name, null, rwy), r => r.Fix == at.FixIcao && r.MinFt == at.Altitude1Ft);
+                    return;
+                }
+            }
+        }
+        Assert.Fail("Ningún aeropuerto de prueba trae una STAR con restricción \"a\"");
+    }
+
     [Fact]
     public void The_destination_uses_the_planned_runway_its_best_approach_and_the_chart_altitude()
     {

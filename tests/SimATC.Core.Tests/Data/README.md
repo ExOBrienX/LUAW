@@ -5,4 +5,4 @@ procedures). They are simulator data, so they are **not published**: tests that 
 missing.
 
 To run them, copy airport files from your own SimATC cache (`%LOCALAPPDATA%\SimATC\cache\airports`, created when SimATC
-loads an airport) into this folder. The tests use SCEL, SCIE, LEMD, LEBL, LEMG, LEVC, RKPK, RKSI and KEWR.
+loads an airport) into this folder. The tests use SCEL, SCIE, LEMD, LEBL, LEMG, LEVC, RKPK, RKSI, KEWR and KMIA.

@@ -66,6 +66,60 @@ public sealed class TowerControl
     private readonly HashSet<uint> _aiOnRunwayLogged = [];
 
     public TowerControl() => ClearArrivals();
+
+    // Pistas dependientes (experimental 0.9.8): por pista, las que se coordinan con ella como si fueran una sola. Se
+    // reemplaza entera desde cualquier hilo; el tick solo la lee.
+    private volatile int[][] _linkedDep = [];
+    private volatile int[][] _linkedArr = [];
+
+    /// <summary>
+    /// Pares de pistas dependientes del reparto (se cruzan, paralelas cercanas o trayectorias convergentes): en una no se
+    /// alinea ni despega nadie si la otra está ocupada o tiene una llegada cerca, y la separación y la estela de las salidas
+    /// cuentan entre las dos (FAA JO 7110.65 §3-9-8: pistas que se cruzan; §5-8-3: salidas simultáneas solo desde 2500 ft).
+    /// </summary>
+    public void SetLinkedRunways(IReadOnlyList<(int A, int B, bool BothDepartures)> pairs, int runwayCount)
+    {
+        var dep = new List<int>[Math.Max(0, runwayCount)];
+        var arr = new List<int>[dep.Length];
+        foreach (var (a, b, both) in pairs)
+        {
+            if ((uint)a >= (uint)dep.Length || (uint)b >= (uint)dep.Length || a == b)
+                continue;
+            if (both)
+            {
+                (dep[a] ??= []).Add(b);
+                (dep[b] ??= []).Add(a);
+            }
+            else
+            {
+                (arr[b] ??= []).Add(a); // las salidas por b miran las llegadas a a
+            }
+        }
+        _linkedDep = ToArrays(dep);
+        _linkedArr = ToArrays(arr);
+    }
+
+    private static int[][] ToArrays(List<int>[] lists)
+    {
+        var result = new int[lists.Length][];
+        for (var i = 0; i < lists.Length; i++)
+            result[i] = lists[i]?.ToArray() ?? [];
+        return result;
+    }
+
+    /// <summary>Pistas de salida que se turnan con esta (dependientes, las dos de salidas).</summary>
+    private int[] LinkedDepartures(int runwayIndex)
+    {
+        var l = _linkedDep;
+        return (uint)runwayIndex < (uint)l.Length ? l[runwayIndex] : [];
+    }
+
+    /// <summary>Pistas de llegada que cruzan o convergen con esta pista de salidas.</summary>
+    private int[] LinkedArrivals(int runwayIndex)
+    {
+        var l = _linkedArr;
+        return (uint)runwayIndex < (uint)l.Length ? l[runwayIndex] : [];
+    }
     private int _userRunway = -1;
 
     private readonly Dictionary<int, LastDeparture> _lastDeparture = [];
@@ -213,9 +267,15 @@ public sealed class TowerControl
             return _pilotRunway == runwayIndex && _pilotClearance is PilotTowerClearance.LineUp or PilotTowerClearance.Takeoff;
     }
 
-    private bool ArrivalAllows(DepartureAgent a, double minSeconds)
+    private bool ArrivalAllows(DepartureAgent a, double minSeconds, bool linked = false)
     {
         var s = ArrivalSeconds(a.RunwayIndex);
+        // Para despegar, también las llegadas a una pista que cruza o converge (§3-9-8).
+        if (linked)
+        {
+            foreach (var r in LinkedArrivals(a.RunwayIndex))
+                s = Math.Min(s, ArrivalSeconds(r));
+        }
         if (s >= minSeconds)
             return true;
         a.Hold = HoldKind.Runway;
@@ -315,7 +375,7 @@ public sealed class TowerControl
                 a.SetClearance(ClearanceKind.LineUp, true);
             }
             a.SetClearance(ClearanceKind.Takeoff, a.Phase != DeparturePhase.LinedUp
-                || TakeoffClear(a, agents, user) && ArrivalAllows(a, TakeoffBeforeArrivalS));
+                || TakeoffClear(a, agents, user) && ArrivalAllows(a, TakeoffBeforeArrivalS, linked: true));
         }
         UpdateCrossings(agents, user);
     }
@@ -323,7 +383,7 @@ public sealed class TowerControl
     /// <summary>
     /// Cruces de pista (ADR-068, CAP 413 §4.15): al que espera para cruzar se le autoriza si la pista está libre (nadie
     /// alineado, despegando, aterrizando, sin librarla ni cruzando, ni el piloto en ella) y no hay llegada a menos de
-    /// <see cref="CrossBeforeArrivalS"/>. Uno por pista a la vez.
+    /// <see cref="CrossBeforeArrivalS"/>. Desde la experimental 0.9.8, varios a la vez (antes uno por pista).
     /// </summary>
     private void UpdateCrossings(IReadOnlyList<DepartureAgent> agents, GroundObstacle? user)
     {
@@ -333,7 +393,9 @@ public sealed class TowerControl
             if (a.Phase != DeparturePhase.Taxi || a.PendingCrossing is not { } c || a.CrossingsCleared > a.CrossingsDone
                 || a.TaxiProgress < c.HoldS - 80)
                 continue;
-            if (RunwayBusy(c.RunwayIndex, a, agents) || ArrivalSeconds(c.RunwayIndex) < CrossBeforeArrivalS)
+            // Varios a la vez (por distintas calles o uno detrás de otro), como hace una torre en el hueco entre dos salidas:
+            // solo frenan los que usan la pista (alineados, despegando o aterrizando), no los otros que cruzan.
+            if (RunwayBusy(c.RunwayIndex, a, agents, crossersBlock: false) || ArrivalSeconds(c.RunwayIndex) < CrossBeforeArrivalS)
                 continue;
             if (user is { } u && a.Graph?.Runways is { } rw && InsideRunway(a, rw[c.RunwayIndex], a.Projection.ToLocal(u.Position), 5))
                 continue;
@@ -343,14 +405,14 @@ public sealed class TowerControl
     }
 
     /// <summary>¿Alguien usa la pista? Salidas en ella, una llegada que no la libró o alguien cruzándola (menos <paramref name="except"/>).</summary>
-    private static bool RunwayBusy(int runwayIndex, DepartureAgent? except, IReadOnlyList<DepartureAgent> agents)
+    private static bool RunwayBusy(int runwayIndex, DepartureAgent? except, IReadOnlyList<DepartureAgent> agents, bool crossersBlock = true)
     {
         for (var j = 0; j < agents.Count; j++)
         {
             var o = agents[j];
             if (ReferenceEquals(o, except))
                 continue;
-            if (o.RunwayIndex == runwayIndex && OnRunway(o) || o.CrossingRunway == runwayIndex)
+            if (o.RunwayIndex == runwayIndex && OnRunway(o) || crossersBlock && o.CrossingRunway == runwayIndex)
                 return true;
         }
         return false;
@@ -609,6 +671,17 @@ public sealed class TowerControl
                 a.HoldFor = o.ObjectId;
                 return false;
             }
+            // Pista dependiente: ocupada (alguien despegando, alineado o una llegada sin librarla) cuenta como la propia.
+            if (!ReferenceEquals(o, a) && o.RunwayIndex != a.RunwayIndex
+                && (Contains(LinkedDepartures(a.RunwayIndex), o.RunwayIndex) && !o.Inbound
+                    && (OnRunway(o) || o.Phase == DeparturePhase.HoldingShort && (o.Clearances & ClearanceKind.LineUp) != 0)
+                    || o.OnRunwayInbound && Contains(LinkedArrivals(a.RunwayIndex), o.RunwayIndex)))
+            {
+                a.Hold = HoldKind.Runway;
+                a.RunwayHold = RunwayHold.Occupied;
+                a.HoldFor = o.ObjectId;
+                return false;
+            }
         }
         if (UserOnRunway(a, user))
         {
@@ -641,7 +714,30 @@ public sealed class TowerControl
             a.Hold = HoldKind.DepartureSeparation;
             return false;
         }
-        if (!_lastDeparture.TryGetValue(a.RunwayIndex, out var last) || ReferenceEquals(last.Agent, a))
+        if (!DepartureSpacingOk(a, a.RunwayIndex))
+            return false;
+        foreach (var l in LinkedDepartures(a.RunwayIndex))
+        {
+            if (!DepartureSpacingOk(a, l))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool Contains(int[] list, int value)
+    {
+        foreach (var v in list)
+        {
+            if (v == value)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Estela y separación con la última salida de <paramref name="runwayIndex"/> (la propia o una dependiente).</summary>
+    private bool DepartureSpacingOk(DepartureAgent a, int runwayIndex)
+    {
+        if (!_lastDeparture.TryGetValue(runwayIndex, out var last) || ReferenceEquals(last.Agent, a))
             return true;
         // Estela: 2 min detrás de un pesado para uno más liviano.
         var heavy = last.Wake is WakeCategory.Heavy or WakeCategory.Super;

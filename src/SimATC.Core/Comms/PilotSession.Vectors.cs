@@ -20,6 +20,15 @@ public sealed partial class PilotSession
     private enum VectorStage { None, Join, Downwind, Base }
 
     private VectorStage _vector;
+
+    /// <summary>
+    /// El piloto vuela él mismo hasta la final (0.9.8, modal "¿vectores?"): con la llegada que termina en vectores, el ATC no le
+    /// da rumbos; lo autoriza a la aproximación cuando viene hacia la final, como a una llegada que empalma por su cuenta.
+    /// </summary>
+    public bool OwnNavigation { get; set; }
+
+    /// <summary>¿Su llegada termina en vectores (STAR sin transición que empalme con la aproximación)?</summary>
+    public bool ArrivalEndsInVectors => Arrival is { } a && Unconnected(a);
     private int? _vectorHeadingMag;
     private double _vectorTrueDeg;
     private double _vectorAtS;
@@ -182,6 +191,9 @@ public sealed partial class PilotSession
         return floor;
     }
 
+    /// <summary>Hasta dónde (NM sobre el eje) se alarga el alejamiento esperando al de adelante. APROXIMADO.</summary>
+    public const double MaxDownwindNm = 25;
+
     /// <summary>Dónde se vira a base: lo que necesita para bajar a 3° desde su altitud, entre 9 y 18 NM.</summary>
     private static double BaseTurnNm(double altFt, double elevationFt) =>
         Math.Clamp((altFt - elevationFt) / 318 + 1, VectorBaseNm, 18);
@@ -209,7 +221,7 @@ public sealed partial class PilotSession
     {
         if (LandingEnd(arrival) is not { } end || Final(arrival) is not { } fp)
             return null;
-        if (_vector == VectorStage.None && !start && !NeedsVectors(arrival, fp))
+        if (_vector == VectorStage.None && (OwnNavigation || !start && !NeedsVectors(arrival, fp)))
             return null;
         // Establecido: ya no hacen falta (lo autoriza ReadyForApproach).
         if (fp.Established)
@@ -256,6 +268,11 @@ public sealed partial class PilotSession
             }
             return VectorDescend(station, arrival, altFt, nowS);
         }
+        // Con vectores no se da un 360 por secuencia (0.9.8, KLAS: vectores y 21 s después el 360): se alarga el alejamiento
+        // y la base espera a que el de adelante tenga su separación, hasta un tope.
+        if (_vector == VectorStage.Downwind && fp.AlongNm >= baseNm && fp.AlongNm < MaxDownwindNm
+            && ctx.LeaderAhead?.Invoke() is { GapNm: > 0 } lead && lead.GapNm < SequenceGapNm)
+            return VectorDescend(station, arrival, altFt, nowS);
         if (_vector != VectorStage.Base && fp.AlongNm >= baseNm)
         {
             _vector = VectorStage.Base;

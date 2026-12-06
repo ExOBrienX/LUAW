@@ -17,6 +17,19 @@ public sealed record RunwayPlan(IReadOnlyList<string> Arrival, IReadOnlyList<str
     /// de rodaje (ADR-160, Gatwick 08L/26R).
     /// </summary>
     public IReadOnlyList<int> Standby { get; init; } = [];
+
+    /// <summary>
+    /// Pares de pistas en uso que dependen una de la otra (índices del aeropuerto; experimental 0.9.8): se cruzan, son
+    /// paralelas cercanas o sus trayectorias convergen. La Torre las coordina como una sola (<see cref="TowerControl.SetLinkedRunways"/>).
+    /// </summary>
+    /// Para llegadas y salidas, A es la de llegadas y B la de salidas; las paralelas cercanas con una de cada rol no van
+    /// (la FAA las opera a la vez desde 700 ft, JO 7110.65 §3-8-3).
+    public IReadOnlyList<(int A, int B, bool BothDepartures)> Linked { get; init; } = [];
+
+    /// <summary>
+    /// Pistas de llegadas que aterrizan y esperan antes de otra de llegadas que las cruza (LAHSO, <see cref="Lahso"/>).
+    /// </summary>
+    public IReadOnlyList<HoldShortRule> HoldShort { get; init; } = [];
 }
 
 /// <summary>
@@ -50,6 +63,32 @@ public static class RunwayPlanner
     /// otra mixta en un pico de salidas). La mixta paga <see cref="MixedPenaltyM"/>: solo gana si la capacidad lo justifica.
     /// </summary>
     public static bool PeakMixedAllowed { get; set; } = true;
+
+    /// <summary>
+    /// Experimental 0.9.8 (fase B de pistas vivas): dos pistas que se cruzan, paralelas cercanas (desde 213 m) o con
+    /// trayectorias convergentes se pueden usar a la vez en modo dependiente (una de llegadas y otra de salidas, o las dos de
+    /// salidas), coordinadas por la Torre. Nunca las dos de llegadas ni una mixta. Apagado: como antes, no a la vez.
+    /// </summary>
+    public static bool LinkedRunwaysAllowed { get; set; } = true;
+
+    /// <summary>
+    /// También una de llegadas con una de salidas que se cruzan o convergen (no las paralelas cercanas, que ya se usaban así).
+    /// En KMIA (llegadas 09, salidas 12) la cola de la 12 tapaba las salidas de la 09: 14 motor y al aire. Apagado.
+    /// </summary>
+    public static bool LinkedArrivalDepartureAllowed { get; set; }
+
+    /// <summary>
+    /// Dos pistas de llegadas que se cruzan, una esperando antes del cruce (LAHSO, <see cref="Lahso"/>): solo en EE. UU. y
+    /// con el tiempo que lo permite (lo dice quien llama). Experimental 0.9.8.
+    /// </summary>
+    public static bool LahsoAllowed { get; set; } = true;
+
+    /// <summary>
+    /// Una de llegadas y otra de salidas cuyas trayectorias convergen sin que las pistas se crucen (KMIA llegadas 12, salidas
+    /// 08R): la Torre no deja despegar con una llegada cerca a la otra (<see cref="TowerControl.SetLinkedRunways"/>). Las que se
+    /// cruzan siguen con <see cref="LinkedArrivalDepartureAllowed"/> (la cola del cruce tapaba la pista). Experimental 0.9.8.
+    /// </summary>
+    public static bool ConvergingArrivalDepartureAllowed { get; set; } = true;
 
     /// <summary>Con poca demanda, cada pista en uso cuesta más: se prefieren menos pistas (una o dos mixtas). APROXIMADO.</summary>
     public const double LowDemandRunwayInUsePenaltyM = 900;
@@ -157,7 +196,7 @@ public static class RunwayPlanner
     /// de llegadas.</param>
     public static RunwayPlan Plan(AirportData airport, TaxiGraph graph, IReadOnlyList<string> currentEnds, double windFromTrueDeg = 0,
         double windKt = 0, RunwaySelectionLimits? limits = null, double arrivalsPerHour = 0, double departuresPerHour = 0,
-        bool dependentParallels = false, string? planDeparture = null, string? planArrival = null)
+        bool dependentParallels = false, string? planDeparture = null, string? planArrival = null, bool lahsoWeather = false)
     {
         limits ??= RunwaySelectionLimits.Default;
         // En EE. UU. la FAA opera paralelas cercanas en modo dependiente (Newark 04R llegadas y 04L salidas, ADR-145).
@@ -299,19 +338,59 @@ public static class RunwayPlanner
                 secondary[k] = localizer[j] && !localizer[k] || localizer[j] == localizer[k] && lenJ >= lenK * MainRunwayLengthRatio;
             }
         }
+        // LAHSO (experimental 0.9.8): dos pistas de llegadas que se cruzan, si una puede esperar antes del cruce con un
+        // avión mediano (salida antes del cruce y después de su recorrido mínimo). Solo en EE. UU. y con buen tiempo.
+        var holdLimit = new double[n, n];
+        for (var i = 0; i < n; i++)
+        {
+            for (var j = 0; j < n; j++)
+            {
+                holdLimit[i, j] = double.NaN;
+                if (i == j || !LahsoAllowed || !lahsoWeather || !faaParallels || !Intersect(airport, graph, cands[i].Runway, cands[j].Runway))
+                    continue;
+                if (Lahso.LimitM(airport, graph, cands[i].Runway, cands[i].End, cands[j].Runway) is { } lim
+                    && Lahso.Fits(airport, graph, cands[i].End.Ident, lim, Engine.PerformanceCategory.MediumJet))
+                    holdLimit[i, j] = lim;
+            }
+        }
         // Según el rol: trayectorias que se acercan (aproximación, motor y al aire, salida) aunque el pavimento no se cruce.
         var conflict = new bool[n, n, 4, 4];
+        // Pares dependientes según el rol (experimental 0.9.8): se pueden usar a la vez, coordinados por la Torre.
+        var linked = new bool[n, n, 4, 4];
+        // Paralelas juntas (ni se cruzan ni convergen): el único par que se abarata con mucha demanda (KLAX sí, KMIA 09/12 no).
+        var parallelClose = new bool[n, n];
         for (var i = 0; i < n; i++)
         {
             for (var j = 0; j < n; j++)
             {
                 if (i == j)
                     continue;
+                var intersect = Intersect(airport, graph, cands[i].Runway, cands[j].Runway);
+                parallelClose[i, j] = close[i, j] && !intersect;
+                // Muy juntas (menos de 213 m) y sin el modo dependiente: nunca a la vez.
+                var hard = cross[i, j] && !intersect;
                 for (var ri = 1; ri < 4; ri++)
                 {
                     for (var rj = 1; rj < 4; rj++)
-                        conflict[i, j, ri, rj] = cross[i, j] || close[i, j] && !(ri == 1 && rj == 2 || ri == 2 && rj == 1)
-                                                 || Converging(airport, graph, cands[i], ri, cands[j], rj);
+                    {
+                        var converging = Converging(airport, graph, cands[i], ri, cands[j], rj);
+                        if (LinkedRunwaysAllowed && !hard && (intersect || close[i, j] || converging))
+                        {
+                            // Dependientes: nunca dos corrientes de llegadas (los motor y al aire se juntan) ni una mixta.
+                            // Con LAHSO, dos de llegadas que se cruzan sí: una espera antes del cruce.
+                            var lahso = ri == 1 && rj == 1 && intersect && !(double.IsNaN(holdLimit[i, j]) && double.IsNaN(holdLimit[j, i]));
+                            var bad = (ri & 1) != 0 && (rj & 1) != 0 && !lahso || ri == 3 || rj == 3
+                                      || !LinkedArrivalDepartureAllowed && (ri & 1) != (rj & 1) && !(close[i, j] && !converging && !intersect)
+                                         && !(ConvergingArrivalDepartureAllowed && converging && !intersect);
+                            conflict[i, j, ri, rj] = bad;
+                            linked[i, j, ri, rj] = !bad;
+                        }
+                        else
+                        {
+                            conflict[i, j, ri, rj] = cross[i, j] || close[i, j] && !(ri == 1 && rj == 2 || ri == 2 && rj == 1) || converging;
+                            linked[i, j, ri, rj] = !conflict[i, j, ri, rj] && close[i, j];
+                        }
+                    }
                 }
             }
         }
@@ -322,6 +401,13 @@ public static class RunwayPlanner
             for (var d = 0; d < n; d++)
                 behind[a, d] = a != d && DeparturesBehindArrivals(airport, graph, term, cands[a].Runway, cands[d].Runway);
         }
+        // La pista de salida más larga que se podría abrir (para que los pesados tengan una larga, experimental 0.9.8).
+        var longestTakeoff = 0.0;
+        for (var k = 0; k < n; k++)
+        {
+            if ((masks[k] & 2) != 0)
+                longestTakeoff = Math.Max(longestTakeoff, airport.Runways[cands[k].Runway].LengthM);
+        }
         var bestCost = double.MaxValue;
         var best = Array.Empty<int>();
         var roles = new int[n]; // 0 sin usar, 1 llegadas, 2 salidas, 3 ambas
@@ -329,6 +415,7 @@ public static class RunwayPlanner
         // Primero solo repartos segregados (ninguna pista mixta); la operación mixta, solo si no hay ninguno posible. Con poca
         // demanda (ADR-137), la mixta también desde el principio y cuesta poco: una o dos pistas mixtas, como se opera de verdad.
         var lowDemand = arrivalsPerHour + departuresPerHour <= LowDemandMovementsPerHour;
+        var busyRoles = arrivalsPerHour > ArrivalRunwayCapacityHour * ComfortableLoad || departuresPerHour > DepartureRunwayCapacityHour * ComfortableLoad;
         // El plan del piloto deja mixta su pista solo si la demanda cabe en una (ADR-183: en EGCC, con 53 llegadas por hora, la
         // salida 23R de SimBrief juntaba todo en la 23R y cerraba la 23L de salidas).
         var planMixOk = arrivalsPerHour + departuresPerHour <= CapacityPerRunwayHour;
@@ -351,7 +438,7 @@ public static class RunwayPlanner
                 && (!PeakMixedAllowed || !DeparturePeakShape(roles, arrivalsPerHour, departuresPerHour))
                 || !Valid(roles, conflict) || !Allowed(roles, masks))
                 continue;
-            var cost = Cost(roles, dep, arr, gates.Count, mixedPenalty, inUsePenalty) + CapacityCost(roles, arrivalsPerHour, departuresPerHour, close);
+            var cost = Cost(roles, dep, arr, gates.Count, mixedPenalty, inUsePenalty) + CapacityCost(roles, arrivalsPerHour, departuresPerHour, linked);
             // El plan del piloto pesa a favor (ADR-137): su pista de salida, de salidas; la de llegada, de llegadas. La pista del
             // plan puede quedar mixta con el costo bajo (en LEMG la 13 mixta, como de verdad, en vez de dar vuelta los roles). Pero
             // el plan nunca manda llegadas a una pista que el viento no eligió (en LEMG daba "llegadas 12" y caían los despegues).
@@ -370,13 +457,16 @@ public static class RunwayPlanner
                 if ((roles[k] & 1) != 0 && string.Equals(cands[k].End.Ident, planArrival, StringComparison.OrdinalIgnoreCase))
                     cost -= PlanBonusM;
             }
-            // Cada par dependiente en uso cuesta: se abre solo si la demanda o el rodaje lo justifican.
+            // Cada par dependiente en uso cuesta: se abre solo si la demanda o el rodaje lo justifican. Con un rol cerca de su
+            // tope, mucho menos (0.9.8, KLAX con 30 llegadas por hora: una de llegadas y otra de salidas, interiores, y las
+            // exteriores cerradas; en la realidad, con dos pares, se aterriza por las exteriores y se despega por las interiores).
+            // Solo paralelas: con convergentes (KMIA llegadas 09/12) hubo 50 motor y al aire en el Headless.
             for (var k = 0; k < n; k++)
             {
                 for (var j = k + 1; j < n; j++)
                 {
-                    if (close[k, j] && roles[k] != 0 && roles[j] != 0)
-                        cost += DependentPairPenaltyM;
+                    if (roles[k] != 0 && roles[j] != 0 && linked[k, j, roles[k], roles[j]])
+                        cost += busyRoles && parallelClose[k, j] ? DependentPairPenaltyM * BusyPairFactor : DependentPairPenaltyM;
                 }
             }
             // Salidas nunca "detrás" de una pista de llegadas paralela, mirando desde la terminal (ADR-145): para llegar a ella
@@ -392,6 +482,16 @@ public static class RunwayPlanner
                         cost += InboardArrivalPenaltyM;
                 }
             }
+            // Sin ninguna pista de salida larga, los pesados despegan por una corta (KMIA: solo la 08L, de 2600 m, con la 09
+            // de 3900 m cerrada; en la realidad los de largo alcance no salen por la 8L).
+            var longestOpen = 0.0;
+            for (var k = 0; k < n; k++)
+            {
+                if ((roles[k] & 2) != 0)
+                    longestOpen = Math.Max(longestOpen, airport.Runways[cands[k].Runway].LengthM);
+            }
+            if (longestOpen < longestTakeoff * LongDepartureShare)
+                cost += ShortDeparturesPenaltyM;
             // La de reserva de un par de paralelas que no se usan a la vez, solo si la principal no sirve (ADR-160).
             for (var k = 0; k < n; k++)
             {
@@ -432,7 +532,34 @@ public static class RunwayPlanner
                     standby.Add(cands[k].Runway);
             }
         }
-        var plan = new RunwayPlan(arrivals, departures, "") { Standby = standby };
+        var pairs = new List<(int, int, bool)>();
+        var pairText = new List<string>();
+        var holdShort = new List<HoldShortRule>();
+        for (var k = 0; k < n; k++)
+        {
+            for (var j = k + 1; j < n; j++)
+            {
+                if (best[k] == 1 && best[j] == 1 && linked[k, j, 1, 1])
+                {
+                    // LAHSO: espera la que puede (si las dos pueden, la más corta; los pesados van a la larga).
+                    var rule = HoldShortRuleFor(airport, holdLimit[k, j], cands[k], holdLimit[j, k], cands[j]);
+                    holdShort.Add(rule);
+                    pairText.Add(Tr.F("{0} espera antes de {1} (LAHSO)", rule.Ident, rule.HoldRunway));
+                    continue;
+                }
+                if (best[k] != 0 && best[j] != 0 && linked[k, j, best[k], best[j]])
+                {
+                    var both = best[k] == 2 && best[j] == 2;
+                    if (!both && close[k, j] && !Intersect(airport, graph, cands[k].Runway, cands[j].Runway)
+                        && !Converging(airport, graph, cands[k], best[k], cands[j], best[j]))
+                        continue; // paralelas cercanas, una de llegadas y otra de salidas: como antes, sin coordinar
+                    pairs.Add(both ? (cands[k].Runway, cands[j].Runway, true)
+                        : best[k] == 1 ? (cands[k].Runway, cands[j].Runway, false) : (cands[j].Runway, cands[k].Runway, false));
+                    pairText.Add($"{cands[k].End.Ident}⇄{cands[j].End.Ident}");
+                }
+            }
+        }
+        var plan = new RunwayPlan(arrivals, departures, "") { Standby = standby, Linked = pairs, HoldShort = holdShort };
         var planNote = planDeparture is null && planArrival is null ? ""
             : Tr.F("; plan: {0}{1}{2}", (planDeparture is null ? "" : Tr.F("salida {0}", planDeparture)), (planDeparture is not null && planArrival is not null ? ", " : ""), (planArrival is null ? "" : Tr.F("llegada {0}", planArrival)));
         var crossing = new List<string>();
@@ -452,13 +579,59 @@ public static class RunwayPlanner
             + (crossing.Count > 0
                 ? Tr.F("; no a la vez ({0}) {1}", Tr.T("× se cruzan o muy juntas, ~ trayectorias convergentes")
                     + (dependentParallels || faaParallels ? Tr.T(", ≈ paralelas cercanas: solo una llegadas y otra salidas") : ""), string.Join(", ", crossing))
-                : "");
+                : "")
+            + (pairText.Count > 0 ? Tr.F("; dependientes, coordinadas por la Torre: {0}", string.Join(", ", pairText)) : "");
         return plan with
         {
             Reason = plan.Segregated
                 ? Tr.F("automático: llegadas {0}, salidas {1} ({2}{3})", string.Join("/", arrivals), string.Join("/", departures), considered, planNote)
                 : MixedText(arrivals, departures) + $" ({considered}{planNote})",
         };
+    }
+
+    /// <summary>De dos de llegadas que se cruzan, espera la que puede; si las dos pueden, la más corta (los pesados, a la larga).</summary>
+    private static HoldShortRule HoldShortRuleFor(AirportData airport, double limitA, (int Runway, bool Primary, RunwayEnd End) a,
+        double limitB, (int Runway, bool Primary, RunwayEnd End) b)
+    {
+        var aHolds = !double.IsNaN(limitA) && (double.IsNaN(limitB) || airport.Runways[a.Runway].LengthM <= airport.Runways[b.Runway].LengthM);
+        var (h, o, lim) = aHolds ? (a, b, limitA) : (b, a, limitB);
+        return new HoldShortRule(h.Runway, h.End.Ident, o.Runway, o.End.Ident, lim);
+    }
+
+    /// <summary>
+    /// Las reglas LAHSO para unas pistas de llegada ya elegidas (pistas forzadas del Headless): cada par que se cruza, si una
+    /// puede esperar antes del cruce con un avión mediano. Sin mirar el país ni el tiempo: eso lo decide quien llama.
+    /// </summary>
+    public static IReadOnlyList<HoldShortRule> HoldShortRules(AirportData airport, TaxiGraph graph, IReadOnlyList<string> arrivals)
+    {
+        var ends = new List<(int Runway, bool Primary, RunwayEnd End)>();
+        foreach (var ident in arrivals)
+        {
+            for (var r = 0; r < airport.Runways.Count; r++)
+            {
+                var rw = airport.Runways[r];
+                if (rw.Primary.Ident == ident || rw.Secondary.Ident == ident)
+                    ends.Add((r, rw.Primary.Ident == ident, rw.Primary.Ident == ident ? rw.Primary : rw.Secondary));
+            }
+        }
+        var rules = new List<HoldShortRule>();
+        for (var i = 0; i < ends.Count; i++)
+        {
+            for (var j = i + 1; j < ends.Count; j++)
+            {
+                if (!Intersect(airport, graph, ends[i].Runway, ends[j].Runway))
+                    continue;
+                var li = Limit(ends[i], ends[j]);
+                var lj = Limit(ends[j], ends[i]);
+                if (!double.IsNaN(li) || !double.IsNaN(lj))
+                    rules.Add(HoldShortRuleFor(airport, li, ends[i], lj, ends[j]));
+            }
+        }
+        return rules;
+
+        double Limit((int Runway, bool Primary, RunwayEnd End) x, (int Runway, bool Primary, RunwayEnd End) y) =>
+            Lahso.LimitM(airport, graph, x.Runway, x.End, y.Runway) is { } l
+            && Lahso.Fits(airport, graph, x.End.Ident, l, Engine.PerformanceCategory.MediumJet) ? l : double.NaN;
     }
 
     private static string MixedText(List<string> arrivals, List<string> departures)
@@ -491,8 +664,40 @@ public static class RunwayPlanner
         return anyArr && anyDep;
     }
 
+    /// <summary>Salidas esperando que se consideran normales con una sola pista de salidas (ADR-213). APROXIMADO.</summary>
+    public const int NormalDepartureQueue = 3;
+
+    /// <summary>Con esta cola o más se puede reabrir el reparto antes de la espera mínima entre cambios (ADR-213). APROXIMADO.</summary>
+    public const int LongDepartureQueue = 8;
+
+    /// <summary>En cuánto tiempo (min) se quiere vaciar la cola de salidas que sobra (ADR-213). APROXIMADO.</summary>
+    public const double QueueDrainMinutes = 20;
+
+    /// <summary>
+    /// Demanda de salidas por hora con la cola real (ADR-213; log de KMIA a x16: 10 o más esperando en la 08R durante 40 min
+    /// porque el horario decía 37/h y la otra pista se abrió recién con 43/h): lo programado, o lo que despegó en la última
+    /// hora más lo necesario para vaciar en <see cref="QueueDrainMinutes"/> los que esperan de más, lo que sea mayor.
+    /// </summary>
+    public static double DepartureDemandWithQueue(double scheduledPerHour, int takeoffsLastHour, int queue) =>
+        queue <= NormalDepartureQueue
+            ? scheduledPerHour
+            : Math.Max(scheduledPerHour, takeoffsLastHour + (queue - NormalDepartureQueue) * 60 / QueueDrainMinutes);
+
     /// <summary>Movimientos por hora que absorbe una pista en un solo rol (una mixta, la mitad para cada uno). APROXIMADO.</summary>
     public const double CapacityPerRunwayHour = 28;
+
+    /// <summary>
+    /// Llegadas por hora que mueve una pista solo de llegadas en el motor (experimental 0.9.8, medido: KMIA 08L con 36 por
+    /// hora sin esperas ni motor y al aire). APROXIMADO.
+    /// </summary>
+    public const double ArrivalRunwayCapacityHour = 32;
+
+    /// <summary>
+    /// Salidas por hora de una pista solo de salidas en el motor (medido: KMIA 08R sola con 36 por hora sacó 17-24, por la
+    /// estela de 2 min detrás de cada pesado y los 6000 ft entre salidas). Con 28 para todo, el reparto creía que daba lo
+    /// mismo una de salidas que una de llegadas y en KMIA dejaba una sola de salidas: la cola llenaba el rodaje. APROXIMADO.
+    /// </summary>
+    public const double DepartureRunwayCapacityHour = 24;
 
     /// <summary>Costo (m) por cada movimiento por hora que no cabe en las pistas de ese rol.</summary>
     public const double ExcessPenaltyM = 400;
@@ -500,34 +705,71 @@ public static class RunwayPlanner
     /// <summary>Capacidad de una pista de un par dependiente frente a una independiente (se coordinan). APROXIMADO.</summary>
     public const double DependentCapacityFactor = 0.75;
 
+    /// <summary>Al menos una pista de salida de esta parte del largo de la más larga posible (para los pesados). APROXIMADO.</summary>
+    public const double LongDepartureShare = 0.8;
+
+    /// <summary>Costo (m) de dejar solo pistas de salida cortas. APROXIMADO.</summary>
+    public const double ShortDeparturesPenaltyM = 1500;
+
+    /// <summary>Capacidad de cada una de dos pistas de salida que se turnan (experimental 0.9.8). APROXIMADO.</summary>
+    public const double SharedDepartureCapacityFactor = 0.5;
+
     /// <summary>Costo (m) de usar un par de paralelas cercanas en modo dependiente (coordinación, motor y al aire paralelos).</summary>
     public const double DependentPairPenaltyM = 2000;
+
+    /// <summary>
+    /// Parte de <see cref="DependentPairPenaltyM"/> cuando llegadas o salidas pasan de lo cómodo para una pista: ahí el par
+    /// dependiente es la forma normal de dar capacidad. APROXIMADO.
+    /// </summary>
+    public const double BusyPairFactor = 0.25;
 
     /// <summary>Costo (m) de aterrizar por la interior de un par dependiente y despegar por la exterior (ADR-145).</summary>
     public const double InboardArrivalPenaltyM = 20000;
 
-    private static double CapacityCost(int[] roles, double arrivalsPerHour, double departuresPerHour, bool[,]? close = null)
+    private static double CapacityCost(int[] roles, double arrivalsPerHour, double departuresPerHour, bool[,,,]? linked = null)
     {
         double arrCap = 0, depCap = 0;
         for (var k = 0; k < roles.Length; k++)
         {
             var r = roles[k];
             var dependent = false;
-            for (var j = 0; close is not null && j < roles.Length; j++)
-                dependent |= j != k && roles[j] != 0 && close[k, j];
-            var cap = CapacityPerRunwayHour * (dependent ? DependentCapacityFactor : 1);
+            var shared = false;
+            for (var j = 0; linked is not null && r != 0 && j < roles.Length; j++)
+            {
+                if (j == k || roles[j] == 0 || !linked[k, j, r, roles[j]])
+                    continue;
+                dependent = true;
+                shared |= r == 2 && roles[j] == 2;
+            }
+            // Dos de salidas que se turnan (la Torre las trata como una): entre las dos, lo de una.
+            var factor = shared ? SharedDepartureCapacityFactor : dependent ? DependentCapacityFactor : 1;
             if (r == 1)
-                arrCap += cap;
+                arrCap += ArrivalRunwayCapacityHour * factor;
             else if (r == 2)
-                depCap += cap;
+                depCap += DepartureRunwayCapacityHour * factor;
             else if (r == 3)
             {
-                arrCap += cap / 2;
-                depCap += cap / 2;
+                arrCap += ArrivalRunwayCapacityHour * factor / 2;
+                depCap += DepartureRunwayCapacityHour * factor / 2;
             }
         }
-        return (Math.Max(0, arrivalsPerHour - arrCap) + Math.Max(0, departuresPerHour - depCap)) * ExcessPenaltyM;
+        return LoadCost(arrivalsPerHour, arrCap) + LoadCost(departuresPerHour, depCap);
     }
+
+    /// <summary>
+    /// Desde qué parte de la capacidad de un rol empieza a costar (ADR-200): una torre abre otra pista antes de llenar la que
+    /// tiene, no cuando ya no cabe nadie. Con el costo solo por exceso, 28 por hora en una pista de 28 nunca abría otra
+    /// (KMIA en Alto). APROXIMADO.
+    /// </summary>
+    public const double ComfortableLoad = 0.8;
+
+    /// <summary>Costo (m) por cada movimiento por hora entre <see cref="ComfortableLoad"/> y la capacidad. APROXIMADO.</summary>
+    public const double NearCapacityPenaltyM = 200;
+
+    /// <summary>Costo de capacidad de un rol: suave cerca del tope y fuerte por cada movimiento que no cabe.</summary>
+    internal static double LoadCost(double demand, double capacity) =>
+        Math.Max(0, demand - capacity) * ExcessPenaltyM
+        + Math.Max(0, Math.Min(demand, capacity) - capacity * ComfortableLoad) * NearCapacityPenaltyM;
 
     /// <summary>
     /// ¿Es el reparto de un pico de salidas (ADR-138)? Más salidas que llegadas, una sola pista mixta y todas las demás en uso

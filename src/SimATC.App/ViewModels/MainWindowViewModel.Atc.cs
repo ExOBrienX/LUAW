@@ -54,6 +54,7 @@ public sealed partial class MainWindowViewModel
             _bridge.SetTransponder(code);
             Log(Tr.F("Transponder → {0:0000}.", code));
         };
+        LogBuild();
         LoadPhrases();
         try
         {
@@ -249,6 +250,8 @@ public sealed partial class MainWindowViewModel
         if (_session is { } s)
         {
             Deliver(s.Tick(_atcClock.Elapsed.TotalSeconds));
+            if (s.TrackLine(_atcClock.Elapsed.TotalSeconds) is { } track)
+                Log(track); // altura, velocidad, tramo y millas: para revisar después lo que decidió el ATC (0.9.8)
             // Avisos de tráfico en rodaje (hito 4e-2): no mientras el ATC está hablando.
             if (!_transmitting && s.Phase == PilotPhase.Taxiing)
                 Deliver(s.Traffic(GroundTrafficNearby(), _atcClock.Elapsed.TotalSeconds));
@@ -471,23 +474,10 @@ public sealed partial class MainWindowViewModel
                 _shownTaxiIn = null;
                 UserRoute = null;
             }
-            // Vectores a la final (ADR-123/146): el recorrido que esperan (rumbo, base o entrada, interceptación y final); sin
-            // él, el rumbo asignado 12 NM desde el avión.
-            if (s.AssignedVector is { } vec && UserState is { OnGround: false } flying)
-            {
-                _shownVector = true;
-                UserRoute = s.VectorPath is { Count: >= 2 } path
-                    ? path
-                    : [flying.Position, GeoMath.Destination(flying.Position, vec.TrueDeg, 12 * UnitConversions.MetersPerNauticalMile)];
-                UserHoldShort = null;
-            }
-            else if (_shownVector)
-            {
-                _shownVector = false;
-                UserRoute = null;
-            }
-            // Viraje de 360° (ADR-185): el círculo desde donde estaba al pedirlo, unos minutos (lo que dura y un margen).
-            if (s.LastOrbit is { } orbit && UserState is { OnGround: false } me2 && s.AssignedVector is null)
+            // Viraje de 360° (ADR-185): el círculo desde donde está al recibirlo, mientras dura (y un margen). Va antes que los
+            // vectores (0.9.8: con un rumbo asignado no se dibujaba y aparecía minutos después, donde ya no estaba).
+            var orbiting = false;
+            if (s.LastOrbit is { } orbit && UserState is { OnGround: false } me2)
             {
                 if (orbit.AtS != _shownOrbitAtS)
                 {
@@ -495,12 +485,33 @@ public sealed partial class MainWindowViewModel
                     _orbitShownUntil = DateTime.UtcNow + TimeSpan.FromSeconds(OrbitShownS);
                     UserRoute = Core.Plan.RouteGeometry.Orbit(me2.Position, me2.HeadingTrueDeg, me2.GroundSpeedKt, orbit.Right);
                     UserHoldShort = null;
+                    _shownVector = false;
                 }
-                else if (_orbitShownUntil is { } until && DateTime.UtcNow > until)
+                if (_orbitShownUntil is { } until)
                 {
-                    _orbitShownUntil = null;
-                    UserRoute = null;
+                    if (DateTime.UtcNow > until)
+                    {
+                        _orbitShownUntil = null;
+                        UserRoute = null;
+                    }
+                    else
+                        orbiting = true;
                 }
+            }
+            // Vectores a la final (ADR-123/146): el recorrido que esperan (rumbo, base o entrada, interceptación y final); sin
+            // él, el rumbo asignado 12 NM desde el avión.
+            if (!orbiting && s.AssignedVector is { } vec && UserState is { OnGround: false } flying)
+            {
+                _shownVector = true;
+                UserRoute = s.VectorPath is { Count: >= 2 } path
+                    ? path
+                    : [flying.Position, GeoMath.Destination(flying.Position, vec.TrueDeg, 12 * UnitConversions.MetersPerNauticalMile)];
+                UserHoldShort = null;
+            }
+            else if (!orbiting && _shownVector)
+            {
+                _shownVector = false;
+                UserRoute = null;
             }
         }
         else

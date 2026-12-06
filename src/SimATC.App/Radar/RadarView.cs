@@ -409,6 +409,9 @@ public sealed partial class RadarView : Control
         set => SetValue(AirportProperty, value);
     }
 
+    /// <summary>Opacidad del plan y las cartas debajo de los vectores o un 360.</summary>
+    private const double PlanUnderVectorsOpacity = 0.35;
+
     public UserAircraftState? UserState
     {
         get => GetValue(UserStateProperty);
@@ -655,12 +658,16 @@ public sealed partial class RadarView : Control
             DrawRunwayMarkings(ctx);
         }
 
-        if (ShowPlan && PlanRoute is { Count: > 1 } plan)
-            DrawPlan(ctx, plan);
-        if (ShowPlan && Procedures is { Count: > 0 } procedures)
+        // Con vectores o un 360 en el aire, el plan y las cartas quedan atenuados debajo (0.9.8: se superponían con los vectores).
+        using (UserRoute is { Count: > 1 } && UserState is { OnGround: false } ? ctx.PushOpacity(PlanUnderVectorsOpacity) : default(DrawingContext.PushedState?))
         {
-            foreach (var line in procedures)
-                DrawProcedure(ctx, line);
+            if (ShowPlan && PlanRoute is { Count: > 1 } plan)
+                DrawPlan(ctx, plan);
+            if (ShowPlan && Procedures is { Count: > 0 } procedures)
+            {
+                foreach (var line in procedures)
+                    DrawProcedure(ctx, line);
+            }
         }
         if (UserRoute is { Count: > 1 } userRoute)
             DrawUserRoute(ctx, userRoute);

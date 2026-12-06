@@ -149,6 +149,8 @@ public sealed partial class MainWindowViewModel
             {
                 Core.Traffic.MissingKind.NotParked => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; no se estacionaron aviones suyos y sus puestos fueron para otras aerolíneas.", name, m.SharePct, ap.Icao),
                 Core.Traffic.MissingKind.Generic => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: sin libreas instaladas; {3} estacionados con un modelo genérico.", name, m.SharePct, ap.Icao, m.Parked),
+                Core.Traffic.MissingKind.OldLivery => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: su única librea instalada es una pintura antigua (\"Historical\"); se usa esa.", name, m.SharePct, ap.Icao),
+                Core.Traffic.MissingKind.Placeholder => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: solo tiene aviones blancos de relleno (\"STUB\"), sin su librea; {3} estacionados así.", name, m.SharePct, ap.Icao, m.Parked),
                 _ => Tr.F("{0}, {1:0.#} % de los vuelos de {2}: faltan libreas de algunos de sus tipos; alguno se estacionó con un modelo genérico o de un tipo parecido.", name, m.SharePct, ap.Icao),
             });
         }

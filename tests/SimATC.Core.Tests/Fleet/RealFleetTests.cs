@@ -22,6 +22,8 @@ public class RealFleetTests
             M("T_B77L_QQQ_Cargo", "B77L", "QQQ", WakeCategory.Heavy, cargo: true),
             M("T_A320_SSS-STUB", "A320", "SSS"),
             M("T_A320_OLD_Historical", "A320", "OLD"),
+            M("T_A320_MIX", "A320", "MIX"),
+            M("T_A320_MIX_Historical", "A320", "MIX"),
             M("T_A320_VVV_Virtual_Fictional", "A320", "VVV"),
             M("T_A320_NNN", "A320", "NNN"),
             M("T_CRJ7_NNN", "CRJ7", "NNN"),
@@ -36,9 +38,27 @@ public class RealFleetTests
         Assert.Equal(["A359", "B77L"], m.TypesFor("QQQ"));
         Assert.True(m.HasLivery("QQQ"));
         Assert.False(m.HasLivery("SSS"));
-        Assert.False(m.HasLivery("OLD"));
         Assert.Equal(["A320"], m.TypesFor("SSS"));
         Assert.Equal("T_A320_SSS-STUB", m.Match("SSS", "A320", "k")!.Model.Title);
+        Assert.True(m.OnlyPlaceholders("SSS"));
+    }
+
+    /// <summary>
+    /// ADR-201 (reporte de PANC: la única librea de Ravn en FSLTL es "…Ravn Alaska_Historical"): una pintura antigua es la
+    /// librea de la aerolínea si no tiene otra; con una actual, la antigua nunca sale.
+    /// </summary>
+    [Fact]
+    public void An_old_livery_is_used_when_it_is_the_only_one()
+    {
+        var m = Matcher();
+        Assert.True(m.HasLivery("OLD"));
+        Assert.True(m.OnlyOldLivery("OLD"));
+        Assert.Equal("T_A320_OLD_Historical", m.MatchOwn("OLD", "A320", "k", cargo: false)!.Model.Title);
+        Assert.False(m.OnlyOldLivery("MIX"));
+        for (var i = 0; i < 20; i++)
+            Assert.Equal("T_A320_MIX", m.Match("MIX", "A320", "k" + i)!.Model.Title);
+        Assert.False(m.OnlyOldLivery("QQQ"));
+        Assert.False(m.OnlyPlaceholders("OLD"));
     }
 
     [Fact]

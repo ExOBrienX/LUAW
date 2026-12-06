@@ -1,4 +1,4 @@
-using SimATC.Core.Airports;
+﻿using SimATC.Core.Airports;
 using SimATC.Core.Atc;
 using SimATC.Core.Fleet;
 using SimATC.Core.Geo;
@@ -265,6 +265,9 @@ public sealed class DepartureAgent
     /// </summary>
     public double VacatedAt { get; internal set; } = double.PositiveInfinity;
 
+    /// <summary>Ya se contó su despegue (contador de la última hora).</summary>
+    public bool TakeoffCounted { get; internal set; }
+
     /// <summary>Ya se avisó en el log que liberó la pista (ADR-182).</summary>
     public bool RunwayVacatedLogged { get; internal set; }
 
@@ -483,11 +486,16 @@ public sealed class DepartureAgent
         var v = _ground.SpeedKt * 0.514444;
         var brake = v * v / (2 * _perf.Ground.DecelKtPerS * 0.514444) + 10;
         var obstacleS = _taxi.ProjectWithin(obstacle, progress, progress + 600, out _);
+        var turn = default(LocalPoint);
         bool Blocked(int x, int y)
         {
             var seg = new Polyline([graph.Position(x), graph.Position(y)]);
             foreach (var p in avoid)
             {
+                // El cruce donde dobla está sobre la calle donde se enfrentan (la ruta del otro pasa por ahí): eso no cuenta,
+                // sale de ahí hacia otro lado (ADR-218, EGCC: de frente con 210 m entre los dos, ningún desvío era posible).
+                if (LocalPoint.Distance(p, turn) < clearanceM)
+                    continue;
                 if (LocalPoint.Distance(seg.PointAt(seg.Project(p)), p) < clearanceM)
                     return true;
             }
@@ -497,6 +505,7 @@ public sealed class DepartureAgent
         {
             if (m.S < progress + brake || m.S > obstacleS - clearanceM)
                 continue;
+            turn = graph.Position(m.Node);
             var route = graph.FindRoute(m.Node, HoldNode, Blocked);
             if (route is null || route.Nodes.Count < 2)
                 continue;
@@ -567,8 +576,28 @@ public sealed class DepartureAgent
     public HoldKind Hold { get; internal set; }
     public uint HoldFor { get; internal set; }
 
+    /// <summary>Qué regla del control en tierra puso la espera por un cruce (texto fijo, para trazas y el log; ADR-214).</summary>
+    public string HoldWhy { get; internal set; } = "";
+
     /// <summary>Detalle de la espera de pista (<see cref="HoldKind.Runway"/>).</summary>
     public RunwayHold RunwayHold { get; internal set; }
+
+    /// <summary>
+    /// Desde cuándo (s de simulación) espera por el mismo motivo (0.9.8, Marco: la tarjeta empezaba a contar al hacer clic y
+    /// volvía a cero al elegir otro avión). Lo lleva el motor para todos los aviones.
+    /// </summary>
+    public double WaitSinceS { get; private set; }
+
+    private (HoldKind Hold, RunwayHold Detail) _waitKind;
+
+    /// <summary>Anota el comienzo de la espera si cambió el motivo (después del control en tierra, cada tick).</summary>
+    internal void TrackWait(double nowS)
+    {
+        if (_waitKind.Hold == Hold && _waitKind.Detail == RunwayHold)
+            return;
+        _waitKind = (Hold, RunwayHold);
+        WaitSinceS = nowS;
+    }
 
     /// <summary>Segundos que le quedan a la espera si se saben (estela, llegada); NaN si no.</summary>
     public double HoldLeftS { get; internal set; } = double.NaN;
@@ -651,6 +680,10 @@ public sealed class DepartureAgent
         _groundRefFt += (altitudeFt - _groundRefFt) * 0.5;
         _alt = _prevAlt = _groundRefFt;
     }
+
+    /// <summary>¿Detenido en el punto de espera de un cruce de pista, sin la autorización?</summary>
+    public bool WaitingToCross =>
+        Phase == DeparturePhase.Taxi && _speedKt < 1 && PendingCrossing is { } c && !CrossingAllowed && _ground.Progress >= c.HoldS - 40;
 
     /// <summary>Avanza un tick de simulación.</summary>
     public void Step(double dt)

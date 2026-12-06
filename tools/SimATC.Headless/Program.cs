@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using SimATC.Core;
 using SimATC.Core.Airports;
+using SimATC.Core.Atc;
 using SimATC.Core.Engine;
 using SimATC.Core.Fleet;
 using SimATC.Core.Flight;
@@ -64,6 +65,12 @@ var graph = TaxiGraph.Build(airport);
 var rng = new Random(scenario.Seed);
 var runwayPlanText = "";
 IReadOnlyList<int> standbyRunways = [];
+IReadOnlyList<(int A, int B, bool BothDepartures)> linkedRunways = [];
+IReadOnlyList<SimATC.Core.Atc.HoldShortRule> holdShortRules = [];
+// --no-linked: sin pistas dependientes (fase B de la experimental 0.9.8), como antes.
+SimATC.Core.Atc.RunwayPlanner.LinkedRunwaysAllowed = !args.Contains("--no-linked");
+SimATC.Core.Atc.RunwayPlanner.LinkedArrivalDepartureAllowed = args.Contains("--linked-arrdep");
+SimATC.Core.Atc.RunwayPlanner.ConvergingArrivalDepartureAllowed = !args.Contains("--no-conv-arrdep");
 // "auto" (ADR-091): pista en uso por el viento del escenario y reparto automático de llegadas y salidas, como en la app.
 if (scenario.Runways is ["auto"])
 {
@@ -73,10 +80,13 @@ if (scenario.Runways is ["auto"])
     var depPh = scenario.Flow is { } ff ? 3600 / ff.IntervalS : 0;
     SimATC.Core.Atc.RunwayPlanner.PeakMixedAllowed = scenario.PeakMixed;
     var plan = SimATC.Core.Atc.RunwayPlanner.Plan(airport, graph, selector.Current!.Ends, scenario.WindFromDeg, scenario.WindKt,
-        arrivalsPerHour: arrPh, departuresPerHour: depPh, planDeparture: scenario.PlanDeparture, planArrival: scenario.PlanArrival);
+        arrivalsPerHour: arrPh, departuresPerHour: depPh, planDeparture: scenario.PlanDeparture, planArrival: scenario.PlanArrival,
+        lahsoWeather: !args.Contains("--no-lahso")); // el escenario no tiene tiempo: buen tiempo
+    holdShortRules = plan.HoldShort;
     Console.WriteLine($"Pista en uso {selector.Current.Label}; reparto: {plan.Reason}.");
     runwayPlanText = $"llegadas {string.Join("/", plan.Arrival)}, salidas {string.Join("/", plan.Departure)}";
     standbyRunways = plan.Standby;
+    linkedRunways = plan.Linked;
     // Con mucha demanda, como en la app: la paralela de la de llegadas también (si no es de salidas).
     var busyParallel = false;
     var landingSet = SimATC.Core.Flight.ParallelRunways.LandingSet(airport, plan.Arrival, SimATC.Core.Flight.ParallelRunways.OnAtArrivals, ref busyParallel);
@@ -148,6 +158,13 @@ engine = new TrafficEngine(bridge, m =>
 if (args.Contains("--radio"))
     engine.Radio.Frequencies = new SimATC.Core.Atc.RadioFrequencies(122200, 118100, 119700);
 bridge.Emit();
+engine.SetLinkedRunways(linkedRunways, airport.Runways.Count);
+// Pistas forzadas (sin reparto automático): las llegadas que se cruzan, con LAHSO igual (salvo --no-lahso).
+if (scenario.Runways is not ["auto"] && holdShortRules.Count == 0 && scenario.Arrivals?.Runways is { Length: > 1 } forced && !args.Contains("--no-lahso"))
+    holdShortRules = SimATC.Core.Atc.RunwayPlanner.HoldShortRules(airport, graph, forced);
+foreach (var h in holdShortRules)
+    Console.WriteLine($"LAHSO: la {h.Ident} espera antes de la {h.HoldRunway} (salidas hasta {h.LimitM:0} m).");
+engine.SetHoldShort(holdShortRules);
 
 // Puestos y pistas.
 var gates = Enumerable.Range(0, airport.Parkings.Count)
@@ -176,11 +193,11 @@ var launched = 0;
 var departed = new HashSet<uint>();
 engine.AgentRemoved += id => standOf.Remove(id);
 
-bool Launch(int stand, string runwayIdent)
+bool Launch(int stand, string runwayIdent, bool? heavyChosen = null)
 {
     var (r, primary) = RunwayEnd(runwayIdent);
     var parking = airport.Parkings[stand];
-    var heavy = parking.RadiusM >= 30 && rng.NextDouble() < 0.35;
+    var heavy = heavyChosen ?? (parking.RadiusM >= 30 && rng.NextDouble() < 0.35);
     var perf = heavy ? AircraftPerformance.HeavyJet : AircraftPerformance.MediumJet;
     var agent = DepartureAgent.Plan(nextId, $"HDL{nextId:000}", airport, graph, stand, r, primary, perf, DepartureTimings.Default, 2,
         standOf.Values.ToHashSet(), 0, heavy ? 60 : 36,
@@ -258,6 +275,10 @@ bool SpawnArrival(string ident)
     var free = gates.Where(g => !busy.Contains(g)).ToList();
     if (free.Count == 0 || FlightPlanner.LandingFor(airport, graph, ident, PerformanceCategory.MediumJet) is not { } landing)
         return false;
+    // LAHSO: solo las salidas antes del cruce.
+    if (holdShortRules.FirstOrDefault(h => h.Ident == ident) is { } hs
+        && SimATC.Core.Atc.Lahso.Restrict(landing, hs.LimitM, FlightPlanner.MinRolloutM(PerformanceCategory.MediumJet), hs.HoldRunway) is { } held)
+        landing = held;
     var stand = free[rng.Next(free.Count)];
     landing = landing.TowardSide(airport.Parkings[stand].Position, FlightPlanner.MinRolloutM(PerformanceCategory.MediumJet));
     var startNm = scenario.Arrivals!.StartNm;
@@ -283,6 +304,7 @@ var tickMs = new List<double>(200_000);
 var maxActive = 0;
 var nextFlow = scenario.Flow?.StartS ?? double.MaxValue;
 var runwayTurn = 0;
+var runwayOf = new Dictionary<uint, string>();
 var fired = new bool[scenario.Departures.Count];
 var incursionOn = false;
 double? incursionStart = null;
@@ -315,16 +337,43 @@ while (SimTime() < duration)
             var free = gates.Where(g => !busy.Contains(g)).ToList();
             if (free.Count > 0)
             {
-                // Pistas de salida alternadas, como en la app; --nearest prueba la más cercana al puesto (empeoró: ADR-092).
+                // ADR-202 (experimental 0.9.8): pista elegida por vuelo (lado del giro, rodaje, cola, largo). --turn: por turno,
+                // como antes; --nearest: la más cercana al puesto (empeoró: ADR-092).
                 var stand = free[rng.Next(free.Count)];
-                var at = graph.Projection.ToLocal(airport.Parkings[stand].Position);
-                var runway = scenario.Runways.OrderBy(id =>
+                var heavy = airport.Parkings[stand].RadiusM >= 30 && rng.NextDouble() < 0.35;
+                var bearing = rng.NextDouble() * 360; // destino al azar
+                string runway;
+                if (args.Contains("--turn") || scenario.Runways.Length < 2)
+                    runway = scenario.Runways[runwayTurn++ % scenario.Runways.Length];
+                else if (args.Contains("--nearest"))
                 {
-                    var (r0, p0) = RunwayEnd(id);
-                    return graph.DepartureEntry(r0, p0) is { } en ? LocalPoint.Distance(at, graph.Position(en.EntryNode)) : double.MaxValue;
-                }).First();
-                runwayTurn++;
-                Launch(stand, args.Contains("--nearest") ? runway : scenario.Runways[(runwayTurn - 1) % scenario.Runways.Length]);
+                    var at = graph.Projection.ToLocal(airport.Parkings[stand].Position);
+                    runway = scenario.Runways.OrderBy(id =>
+                    {
+                        var (r0, p0) = RunwayEnd(id);
+                        return graph.DepartureEntry(r0, p0) is { } en ? LocalPoint.Distance(at, graph.Position(en.EntryNode)) : double.MaxValue;
+                    }).First();
+                }
+                else
+                {
+                    var busyStands = standOf.Values.ToHashSet();
+                    var options = scenario.Runways.Select(id =>
+                    {
+                        var (r0, p0) = RunwayEnd(id);
+                        var rw = airport.Runways[r0];
+                        var end = p0 ? rw.Primary : rw.Secondary;
+                        var probe = DepartureAgent.Plan(uint.MaxValue, "PRB", airport, graph, stand, r0, p0,
+                            heavy ? AircraftPerformance.HeavyJet : AircraftPerformance.MediumJet, DepartureTimings.Default, 2, busyStands, 0,
+                            heavy ? 60 : 36, GeoMath.Destination(airport.Parkings[stand].Position, airport.Parkings[stand].HeadingTrueDeg, 6),
+                            airport.Parkings[stand].HeadingTrueDeg, heavy ? WakeCategory.Heavy : WakeCategory.Medium);
+                        var queue = agents.Count(a => !a.Inbound && a.OnGround && a.Phase != DeparturePhase.Departed && runwayOf.TryGetValue(a.ObjectId, out var q) && q == id);
+                        return new DepartureOption(id, end.Position, end.HeadingTrueDeg, rw.LengthM, probe?.TaxiPath.Length, queue);
+                    }).ToList();
+                    var k = DepartureRunwayChooser.Pick(options, bearing, heavy);
+                    runway = k < 0 ? scenario.Runways[runwayTurn++ % scenario.Runways.Length] : options[k].Ident;
+                }
+                runwayOf[nextId] = runway;
+                Launch(stand, runway, heavy);
             }
         }
     }
@@ -376,7 +425,7 @@ while (SimTime() < duration)
         }
         foreach (var a in agents.Where(x => trace.Contains(x.Callsign)))
             Console.WriteLine($"  TRAZA {SimTime():F0} {a.Callsign} prioridad {prio?.Invoke(engine.Coordinator, [a])} {a.Phase} pos {a.Position.EastM:F0},{a.Position.NorthM:F0} rumbo {a.HeadingDeg:F0} " +
-                              $"{a.SpeedKt:F1} kt espera {a.Hold}/{a.HoldFor} llegada {engine.Control.Tower.ArrivalSeconds(a.RunwayIndex):F0}s pista {a.RunwayIndex} límite {a.TaxiLimitS:F0} avance {a.TaxiProgress:F0}/{a.TaxiPath.Length:F0} calles {string.Join("-", a.Taxiways)}");
+                              $"{a.SpeedKt:F1} kt espera {a.Hold}/{a.HoldFor}{(a.Hold == HoldKind.Intersection ? $" ({a.HoldWhy})" : "")} llegada {engine.Control.Tower.ArrivalSeconds(a.RunwayIndex):F0}s pista {a.RunwayIndex} límite {a.TaxiLimitS:F0} avance {a.TaxiProgress:F0}/{a.TaxiPath.Length:F0} calles {string.Join("-", a.Taxiways)}");
     }
     if (trace.Length > 0 && SimTime() >= traceFrom && SimTime() <= traceTo && SimTime() - lastAirTrace >= (traceTo - traceFrom < 60 ? 1 : 10))
     {
@@ -457,6 +506,7 @@ Console.WriteLine($"  Incursiones del piloto: {metrics.PilotIncursions} (despegu
 Console.WriteLine($"  Bloqueos: {metrics.DeadlocksDetected} detectados, {metrics.DeadlocksResolved} resueltos, {metrics.DeadlocksUnresolved} sin resolver en 120 s  {(metrics.DeadlocksUnresolved == 0 ? "✔" : "✘")}");
 Console.WriteLine($"  Excepciones por avión: {metrics.Exceptions}  {(metrics.Exceptions == 0 ? "✔" : "✘")}");
 Console.WriteLine($"  Tiempo del tick: p50 {metrics.TickP50Ms:0.000} ms, p99 {metrics.TickP99Ms:0.000} ms");
+Console.WriteLine($"  Lo que más pesa en el cuadro: {engine.StageSummary()}");
 Console.WriteLine(green ? "RESULTADO: en verde" : "RESULTADO: con fallas");
 foreach (var l in logs.Where(l => l.Contains("BUG", StringComparison.Ordinal) || l.Contains("sin resolver", StringComparison.Ordinal) || Environment.GetEnvironmentVariable("HDL_LOG") is { } f && l.Contains(f, StringComparison.Ordinal)).Take(40))
     Console.WriteLine($"  · {l}");

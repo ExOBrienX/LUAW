@@ -1,4 +1,4 @@
-using Avalonia.Threading;
+﻿using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using SimATC.Core.Airports;
 using SimATC.Core.Fleet;
@@ -79,7 +79,7 @@ public sealed partial class MainWindowViewModel
     {
         TrafficLevel.Low => Tr.T("Bajo: pocas puertas ocupadas (~25%), hasta 8 en el aire y la mitad de las salidas y llegadas del horario real. Para PC justos."),
         TrafficLevel.Medium => Tr.T("Medio (optimizado): un poco menos de la mitad de las puertas ocupadas, hasta 15 en el aire y el horario real. Buen equilibrio entre vida y FPS."),
-        TrafficLevel.High => Tr.T("Alto: la mayoría de las puertas ocupadas (~70%), hasta 25 en el aire y 1,5 veces el horario real. Para PC potentes: pide más memoria de video."),
+        TrafficLevel.High => Tr.T("Alto: la mayoría de las puertas ocupadas (~70%), hasta 25 en el aire y la hora punta real (1,25 veces el horario, hasta lo que dan las pistas). Para PC potentes: pide más memoria de video."),
         TrafficLevel.Custom => Tr.T("Personalizado: tú eliges cuántos aviones estacionar (se llena hasta donde quepa) y, en Avanzado, la frecuencia y el máximo en el aire."),
         _ => Tr.T("Promedio (lo normal, recomendado): el aeropuerto como es. Cada tipo de puesto con su ocupación típica (fuselaje ancho en puertas grandes, carga en sus plataformas, remotos \"de noche\" y aviación general de decoración), el horario y la densidad reales, y el máximo en el aire según el movimiento del aeropuerto a esta hora."),
     };
@@ -216,6 +216,7 @@ public sealed partial class MainWindowViewModel
         catch (Exception ex)
         {
             TrafficStatus = Tr.F("Error al poblar: {0}", ex.Message);
+            Log(Tr.F("Error al poblar: {0}", ex.ToString())); // con la traza: dónde falló
         }
     }
 }
