@@ -349,6 +349,13 @@ public sealed partial class PilotSession
     /// <summary>La dependencia que corresponde a esa frecuencia: origen, la de ruta, la del destino.</summary>
     private AtcStation? StationOn(int khz)
     {
+        // Dos dependencias en la misma frecuencia (Torre y Aproximación juntas, como en LEAS con la tabla pública): contesta
+        // la que el piloto tiene que llamar ahora. Antes salía la primera de la lista y la llegada quedaba en bucle
+        // Aproximación → "contacte Torre" → la Aproximación otra vez (reporte de 2026-12-07, ADR-223).
+        if (_awaitingCheckIn is { } awaited && Math.Abs(awaited.Khz - khz) <= 2)
+            return awaited;
+        if (ExpectedStation is { } expected && Math.Abs(expected.Khz - khz) <= 2)
+            return expected;
         // En la llegada, primero las del destino (ADR-117: RKSI y RKPK tienen Ground en 121.65 y salía "Incheon" en Gimhae).
         if (Phase >= PilotPhase.Arrival && Arrival?.Stations.OnFrequency(khz) is { } dest)
             return dest;
@@ -513,8 +520,16 @@ public sealed partial class PilotSession
             {
                 // Aproximación del destino (o su Torre si no tiene).
                 var destApp = arrival?.Stations.For(AtcRole.Approach);
-                if (destApp is not null && destNm <= ApproachHandoffNm && destApp.Khz != station.Khz)
-                    return [Handoff(station, destApp, nowS)];
+                if (destApp is not null && destNm <= ApproachHandoffNm)
+                {
+                    if (Math.Abs(destApp.Khz - station.Khz) > 2)
+                        return [Handoff(station, destApp, nowS)];
+                    // Aproximación en la misma frecuencia que la dependencia de ruta (ADR-223): no hay "contacte"; la
+                    // Aproximación sigue en la misma. Antes el vuelo se quedaba en ruta, sin traspaso y sin la llegada.
+                    _enroute = destApp;
+                    Phase = PilotPhase.Arrival;
+                    return ArrivalCheckIn(destApp, arrival!, nowS, checkIn: false);
+                }
                 // Sin Aproximación en el destino (SCIE): la dependencia de ruta hace su trabajo (descenso con QNH a la altitud
                 // de la carta, aproximación esperada y autorización) y después pasa a la Torre (prueba de Marco, ADR-075).
                 if (destApp is null && arrival is not null && destNm <= ApproachHandoffNm)
@@ -603,8 +618,16 @@ public sealed partial class PilotSession
                         new ExpectedReadback(Callsign) { Runway = arrival.Runway },
                         via ? "pilot.readback_cleared_approach_via" : "pilot.readback_cleared_approach", new Dictionary<string, string>(f), nowS)];
                 }
-                if (ReadyForTower(arrival, destNm) && arrival.Stations.For(AtcRole.Tower) is { } tower && tower.Khz != station.Khz)
-                    return [Handoff(station, tower, nowS)];
+                if (ReadyForTower(arrival, destNm) && arrival.Stations.For(AtcRole.Tower) is { } tower)
+                {
+                    if (Math.Abs(tower.Khz - station.Khz) > 2)
+                        return [Handoff(station, tower, nowS)];
+                    // Torre y Aproximación en la misma frecuencia (reporte de LEAS, 2026-12-07, ADR-223): no hay frecuencia a la que
+                    // pasarlo; la Torre sigue en la misma, sin "contacte". Antes la llegada se quedaba con la Aproximación.
+                    _enroute = tower;
+                    Phase = PilotPhase.ArrivalTower;
+                    return LandingDecision(tower, arrival, nowS);
+                }
                 return [];
             }
             // Ground dijo "espere" (sin puesto libre): vuelve a buscar y, si encuentra, da el rodaje (ADR-089).

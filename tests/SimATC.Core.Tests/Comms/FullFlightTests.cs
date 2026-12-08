@@ -37,6 +37,11 @@ public class FullFlightTests
     [InlineData(true, false, 3)] // ADR-100: la pista en uso de SCIE cambia en vuelo a la 20 y vuelve a la 02: el ATC avisa las dos
     [InlineData(true, false, 4)] // ADR-101: con la STAR del plan, el descenso es "cleared (STAR) arrival, descend via STAR to…"
     [InlineData(true, false, 5)] // FAA: "descend via (STAR)" sin nivel; vale hasta el final de la STAR (vuelo a KEWR, 2026-11-15)
+    [InlineData(true, false, 6)] // Aproximación y Torre en la misma frecuencia (reporte de LEAS, 2026-12-07): la Aproximación primero
+    [InlineData(true, false, 7)] // … y la Torre primero
+    [InlineData(true, true, 6)]  // … con el copiloto
+    [InlineData(true, false, 8)] // Aproximación del destino en la frecuencia del Centro: el Centro no puede decir "contacte"
+    [InlineData(true, true, 8)]
     public void A_flight_from_scel_to_scie_is_controlled_from_gate_to_gate(bool withCenter, bool byCopilot, int runwayMode)
     {
         var scel = Load("SCEL");
@@ -55,7 +60,26 @@ public class FullFlightTests
                 new PlanFix("ARUNI", "wpt", "UQ809", false, GeoMath.Intermediate(scel.Reference, scie.Reference, 0.55), 24000),
                 new PlanFix("BBBBB", "wpt", "UQ809", false, GeoMath.Intermediate(scel.Reference, scie.Reference, 0.75), 24000),
             ]) { SidIdent = "GELU5B" };
-        var arrival = ArrivalInfo.Create(scie, new AtcStations(scie, null), scieGraph, null, "02", null);
+        // Modos 6 y 7: la Aproximación de SCIE en la frecuencia de su Torre (TEST DATA; en LEAS la tabla pública le da a la
+        // Aproximación 118.15, la misma de la Torre, y la llegada quedaba en bucle Aproximación → Torre → Aproximación).
+        AtcStations ScieStations()
+        {
+            if (runwayMode == 8)
+            {
+                // TEST DATA: la Aproximación de SCIE en la frecuencia del Centro que la cubre (Santiago Radar).
+                var centerKhz = CenterAt(scie.Reference)!.Khz;
+                var twr = scie.Frequencies.First(f => f.Type == FrequencyType.Tower);
+                var app8 = new Frequency(FrequencyType.Approach, centerKhz, twr.Name);
+                return new AtcStations(scie with { Frequencies = [.. scie.Frequencies.Where(f => f.Type != FrequencyType.Approach), app8] }, null);
+            }
+            if (runwayMode is not (6 or 7))
+                return new AtcStations(scie, null);
+            var tower = scie.Frequencies.First(f => f.Type == FrequencyType.Tower);
+            var others = scie.Frequencies.Where(f => f.Type != FrequencyType.Approach).ToList();
+            var app = new Frequency(FrequencyType.Approach, tower.Khz, tower.Name);
+            return new AtcStations(scie with { Frequencies = runwayMode == 6 ? [app, .. others] : [.. others, app] }, null);
+        }
+        var arrival = ArrivalInfo.Create(scie, ScieStations(), scieGraph, null, "02", null);
         var starName = scie.Arrivals.Count > 0 ? scie.Arrivals[0].Name : "TEST1A"; // TEST DATA: una STAR de SCIE
         if (runwayMode is 4 or 5)
             arrival = arrival with { StarName = starName };
@@ -346,6 +370,12 @@ public class FullFlightTests
         {
             Assert.Contains(heard, h => h.Contains("contact Santiago Radar") && h.Contains("126.3")); // AIP: al sur de 33°23'S
             Assert.Contains(heard, h => h.StartsWith("[Santiago Radar]", StringComparison.Ordinal));
+        }
+        if (runwayMode == 8)
+        {
+            // La Aproximación sigue en la frecuencia del Centro: nadie dice "contacte" hacia ella, y es ella la que habla.
+            Assert.DoesNotContain(heard, h => h.Contains("contact Concepcion Approach"));
+            Assert.Contains(heard, h => h.StartsWith("[Concepcion Approach]", StringComparison.Ordinal));
         }
     }
 

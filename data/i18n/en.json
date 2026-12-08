@@ -486,6 +486,7 @@
 "Catálogo de modelos…": "Model catalog…",
 "Catálogo listo: {0} modelos de FSLTL y AIG, {1} aviones en el simulador.": "Catalog ready: {0} FSLTL and AIG models, {1} aircraft in the simulator.",
 "Catálogo listo: {0} modelos.": "Catalog ready: {0} models.",
+"Aerolíneas sin libreas que usan las de su marca: {0}.": "Airlines without liveries using their brand's liveries: {0}.",
 "Tráfico listo": "Traffic ready",
 "{0}: sin rutas de aerolínea en la base mundial (sin tráfico aquí).": "{0}: no airline routes in the world database (no traffic here).",
 "Catálogo listo: {0} modelos. Elige cuántos aviones estacionar.": "Catalog ready: {0} models. Choose how many aircraft to park.",

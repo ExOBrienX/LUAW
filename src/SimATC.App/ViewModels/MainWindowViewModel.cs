@@ -424,6 +424,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             TrafficStatus = Tr.T("Cargando catálogo de modelos…");
             Stage(Tr.T("Catálogo de modelos…"), 25);
             _matcher = await FleetCatalog.LoadAsync(_bridge, AppPaths.FleetCache, Log, CancellationToken.None, _settings.ExtraModelFolders);
+            LinkAirlineBrands();
             ModalLine(Tr.F("Catálogo listo: {0} modelos de FSLTL y AIG, {1} aviones en el simulador.", _matcher.ModelCount, _matcher.SimTitles.Count));
 
             if (_engine is null)

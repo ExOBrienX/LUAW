@@ -27,6 +27,14 @@ public sealed partial class MainWindowViewModel
 
     /// <summary>Telefonía de las aerolíneas (hito 4e-3): la forma hablada de los indicativos ("LAN CHILE two zero fife").</summary>
     private AirlineTelephony _airlines = AirlineTelephony.Empty;
+
+    /// <summary>Une las aerolíneas sin libreas con las de su marca (Wizz Air Malta → Wizz Air) y lo deja en el log (ADR-222).</summary>
+    private void LinkAirlineBrands()
+    {
+        if (_matcher?.LinkBrands(_airlines.Names) is { Count: > 0 } links)
+            Log(Tr.F("Aerolíneas sin libreas que usan las de su marca: {0}.", string.Join(", ", links.Select(l => $"{l.Airline}→{l.Brand}"))));
+    }
+
     private PilotSession? _session;
     private AtcStations? _stations;
     private readonly Stopwatch _atcClock = Stopwatch.StartNew();

@@ -19,6 +19,9 @@ public sealed class AirlineTelephony
     public AirlineTelephony(IReadOnlyDictionary<string, AirlineEntry> airlines) =>
         _airlines = new Dictionary<string, AirlineEntry>(airlines, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Código OACI y nombre de cada aerolínea, para unir las de una misma marca (ADR-222).</summary>
+    public IEnumerable<(string Icao, string Name)> Names => _airlines.Select(kv => (kv.Key, kv.Value.Name));
+
     /// <summary>Sin base: los indicativos se dicen letra por letra.</summary>
     public static AirlineTelephony Empty { get; } = new(new Dictionary<string, AirlineEntry>());
 

@@ -124,15 +124,15 @@ public sealed partial class ModelMatcher
     /// ¿Hay instalada alguna librea de la aerolínea? La actual o, si no tiene ninguna, una pintura antigua (ADR-201); nunca una
     /// "STUB".
     /// </summary>
-    public bool HasLivery(string airline) => _withLivery.Contains(airline.Trim().ToUpperInvariant());
+    public bool HasLivery(string airline) => _withLivery.Contains(Canon(airline));
 
     /// <summary>¿Su única librea instalada es una pintura antigua (ADR-201)? Para el aviso de modelos que faltan.</summary>
-    public bool OnlyOldLivery(string airline) => _oldLiveryOnly.Contains(airline.Trim().ToUpperInvariant());
+    public bool OnlyOldLivery(string airline) => _oldLiveryOnly.Contains(Canon(airline));
 
     /// <summary>¿Solo tiene aviones blancos de relleno ("STUB"), sin librea propia? Para el aviso de modelos que faltan.</summary>
     public bool OnlyPlaceholders(string airline)
     {
-        var a = airline.Trim().ToUpperInvariant();
+        var a = Canon(airline);
         if (_withLivery.Contains(a))
             return false;
         foreach (var key in _placeholders.Keys)
@@ -165,7 +165,7 @@ public sealed partial class ModelMatcher
     /// </summary>
     public bool IsCargoAirline(string airline)
     {
-        airline = airline.Trim().ToUpperInvariant();
+        airline = Canon(airline);
         var any = false;
         foreach (var (key, models) in OwnTable(airline))
         {
@@ -184,7 +184,7 @@ public sealed partial class ModelMatcher
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _hasWide = new(StringComparer.Ordinal);
 
     /// <summary>¿Tiene la aerolínea algún fuselaje ancho de pasajeros con su librea? Entonces sus vuelos largos van en uno (ADR-176).</summary>
-    public bool HasWidebody(string airline) => _hasWide.GetOrAdd(airline.Trim().ToUpperInvariant(), a =>
+    public bool HasWidebody(string airline) => _hasWide.GetOrAdd(Canon(airline), a =>
     {
         foreach (var t in TypesFor(a))
         {
@@ -201,7 +201,7 @@ public sealed partial class ModelMatcher
     /// <param name="used">Liveries ya puestas: una especial o con matrícula es un solo avión y no se repite (ADR-171).</param>
     public ModelMatch? MatchOwn(string airline, string type, string variationKey, bool cargo, IReadOnlySet<string>? used = null)
     {
-        airline = airline.Trim().ToUpperInvariant();
+        airline = Canon(airline);
         if (!OwnTable(airline).TryGetValue((airline, type.Trim().ToUpperInvariant()), out var own))
             return null;
         return PickLivery(own.Where(m => IsCargo(m) == cargo).ToList(), variationKey, used) is { } m
@@ -211,7 +211,7 @@ public sealed partial class ModelMatcher
     /// <summary>¿Tiene la aerolínea modelos de carga y de pasajeros?</summary>
     public bool IsMixed(string airline)
     {
-        airline = airline.Trim().ToUpperInvariant();
+        airline = Canon(airline);
         var (cargo, pax) = (false, false);
         foreach (var (key, models) in OwnTable(airline))
         {
@@ -282,7 +282,7 @@ public sealed partial class ModelMatcher
     /// <summary>Tipos con livery instalada de una aerolínea (aproximación de su flota cuando no hay otra fuente).</summary>
     public IReadOnlyList<string> TypesFor(string airline)
     {
-        airline = airline.Trim().ToUpperInvariant();
+        airline = Canon(airline);
         return OwnTable(airline).Keys.Where(k => k.Airline == airline).Select(k => k.Type).Distinct().Order().ToList();
     }
 
@@ -292,7 +292,7 @@ public sealed partial class ModelMatcher
     /// <returns>null solo si no hay ningún modelo disponible.</returns>
     public ModelMatch? Match(string airline, string type, string variationKey)
     {
-        airline = airline.Trim().ToUpperInvariant();
+        airline = Canon(airline);
         type = type.Trim().ToUpperInvariant();
 
         // 1. Livery de la aerolínea: modelos con esa aerolínea y tipo, más los que nombren sus reglas de FSLTL.

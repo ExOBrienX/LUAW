@@ -343,6 +343,7 @@ public sealed partial class MainWindowViewModel
         {
             TrafficStatus = Tr.T("Revisando el catálogo de modelos…");
             _matcher = await FleetCatalog.LoadAsync(_bridge, AppPaths.FleetCache, Log, CancellationToken.None, _settings.ExtraModelFolders);
+            LinkAirlineBrands();
             TrafficStatus = Tr.F("Catálogo listo: {0} modelos.", _matcher.ModelCount);
         }
         catch (Exception ex)

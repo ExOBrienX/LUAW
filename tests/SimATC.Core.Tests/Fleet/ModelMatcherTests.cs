@@ -92,4 +92,48 @@ public class ModelMatcherTests
     {
         Assert.Null(new ModelMatcher([], []).Match("XYZ", "A320", "k"));
     }
+
+    // TEST DATA: Wizz Air y Wizz Air UK con libreas; Wizz Air Malta y Wizz Air Abu Dhabi sin ninguna (reporte de 2026-12-07).
+    private static readonly (string, string)[] WizzNames =
+    [
+        ("WZZ", "Wizz Air"), ("WUK", "Wizz Air UK"), ("WMT", "Wizz Air Malta"), ("WAZ", "Wizz Air Abu Dhabi"),
+        ("WIZ", "Wizzard Airlines"), ("ABC", "Air"), ("ABD", "Air Berlin"),
+    ];
+
+    private static ModelMatcher WizzMatcher() => new(
+        [M("X_A321_WZZ", "A321", "WZZ"), M("X_A320_WZZ", "A320", "WZZ"), M("X_A321_WUK", "A321", "WUK"),
+         M("X_A320_ABC", "A320", "ABC"), GenA320], []);
+
+    [Fact]
+    public void LinkBrands_AirlineWithoutLiveries_UsesItsBrand()
+    {
+        var m = WizzMatcher();
+        Assert.False(m.HasLivery("WMT"));
+
+        var links = m.LinkBrands(WizzNames);
+
+        Assert.Equal([("WAZ", "WZZ"), ("WMT", "WZZ")], links);
+        Assert.True(m.HasLivery("wmt "));
+        Assert.Equal("X_A321_WZZ", m.Match("WMT", "A321", "k")!.Model.Title);
+        Assert.Equal(MatchKind.AirlineLivery, m.Match("WMT", "A320", "k")!.Kind);
+        Assert.Equal(["A320", "A321"], m.TypesFor("WMT"));
+        // La que tiene libreas propias no se toca, y "Wizzard" no es "Wizz" (palabra completa).
+        Assert.Equal("X_A321_WUK", m.Match("WUK", "A321", "k")!.Model.Title);
+        Assert.False(m.HasLivery("WIZ"));
+        // Un nombre de marca muy corto ("Air") no arrastra a otras.
+        Assert.False(m.HasLivery("ABD"));
+    }
+
+    [Fact]
+    public void LinkBrands_RealAirlineNames_LinkWizzAirMalta()
+    {
+        var airlines = SimATC.Core.Comms.AirlineTelephony.Load(
+            SimATC.Core.Comms.AirlineTelephony.PathFor(Path.Combine(AppContext.BaseDirectory, "Data")));
+        var m = WizzMatcher();
+
+        var links = m.LinkBrands(airlines.Names);
+
+        Assert.Contains(("WMT", "WZZ"), links);
+        Assert.DoesNotContain(links, l => l.Airline == "WUK" || l.Airline == "WZZ");
+    }
 }
