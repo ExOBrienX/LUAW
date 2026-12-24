@@ -44,6 +44,31 @@ public static class AirportLocator
         return best;
     }
 
+    /// <summary>Como mucho, estos aeropuertos sin pistas seguidos (en vuelo sobre una ciudad la lista puede ser larga).</summary>
+    public const int MaxWithoutRunways = 25;
+
+    /// <summary>
+    /// Carga <paramref name="icao"/> y, mientras lo cargado no tenga pistas (helipuertos, parques), pasa al siguiente que da
+    /// <paramref name="next"/> (el más cercano sin los de <paramref name="withoutRunways"/>). ADR-230: en Dubái el piloto tenía dos
+    /// helipuertos más cerca que OMDB; se saltaba solo el primero y LUAW se quedaba en el segundo, sin tráfico. Si ninguno tiene
+    /// pistas, devuelve el último cargado.
+    /// </summary>
+    public static async Task<(AirportData Airport, bool FromCache)> LoadWithRunwaysAsync(string icao,
+        Func<string, Task<(AirportData Airport, bool FromCache)>> load, Func<Task<string?>> next, ISet<string> withoutRunways, Action<string, string>? skipped = null)
+    {
+        var current = await load(icao);
+        for (var i = 0; i < MaxWithoutRunways && current.Airport.Runways.Count == 0; i++)
+        {
+            withoutRunways.Add(icao);
+            if (await next() is not { } other || withoutRunways.Contains(other))
+                break;
+            skipped?.Invoke(icao, other);
+            icao = other;
+            current = await load(icao);
+        }
+        return current;
+    }
+
     /// <summary>Más cerca que esto (m) de un puesto, punto de rodaje o pista del aeropuerto cargado: sigues en él.</summary>
     public const double InsideM = 600;
 

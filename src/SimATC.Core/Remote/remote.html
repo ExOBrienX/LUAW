@@ -1,0 +1,1269 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0f1419">
+<title>LUAW</title>
+<style>
+  /* Segunda pantalla de LUAW (RF-44b, ADR-220): radar, radio, el modo de comunicación y la radio desde el móvil (parte C). */
+  :root {
+    --bg: #0f1419; --panel: #161d24; --line: #26313b; --text: #e6edf3; --dim: #8b98a5;
+    --accent: #4da3ff; --me: #ffd34d; --route: #d65cd6; --ai: #7fd88a; --ground: #9aa7b3; --rwy: #5b6773;
+    --atc: #4da3ff; --pilot: #ffd34d; --info: #8b98a5; --warn: #ff9f43;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 12px; padding-top: 8px; padding-top: max(8px, env(safe-area-inset-top));
+    background: var(--panel); border-bottom: 1px solid var(--line); min-height: 48px; }
+  header .brand { font-weight: 700; letter-spacing: .5px; }
+  header .freq { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  header .freq b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header .freq span { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); flex: none; }
+  .dot.on { background: #3ecf6e; }
+  #gear, #closeWin { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 10px; font-size: 18px;
+    width: 40px; height: 36px; flex: none; }
+  #gear.on { color: var(--accent); border-color: var(--accent); }
+  .sheet h4 { margin: 0 0 8px; font-size: 13px; color: var(--dim); font-weight: 600; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); grid-gap: 6px; }
+  .seg button { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 10px 4px;
+    font: inherit; font-weight: 600; }
+  .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .seg button.wait { opacity: .6; }
+  .sheet p.hint { margin: 8px 0 0; color: var(--dim); font-size: 12px; }
+  main { flex: 1; display: grid; min-height: 0; }
+  section { min-height: 0; min-width: 0; position: relative; }
+  #radarView { background: #0E1621; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #radioView { display: flex; flex-direction: column; background: var(--bg); }
+  #lines { flex: 1; overflow-y: auto; padding: 10px 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { display: flex; gap: 8px; align-items: flex-start; }
+  .av { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; align-items: center; justify-items: center;
+    font-size: 11px; font-weight: 700; background: #2c3742; color: #fff; }
+  .msg.atc .av { background: #2f6fb3; } .msg.pilot .av { background: #9a7a12; } .msg.info .av { background: #3a444e; }
+  .bubble { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; min-width: 0; }
+  .msg.pilot { flex-direction: row-reverse; } .msg.pilot .bubble { background: #2a2614; border-color: #4a4120; }
+  .msg.me .bubble { border-color: var(--atc); }
+  .msg.info .bubble { background: transparent; border-style: dashed; color: var(--dim); }
+  .who { font-size: 12px; color: var(--dim); display: flex; gap: 8px; }
+  .text { word-wrap: break-word; }
+  .empty { color: var(--dim); text-align: center; margin: auto; padding: 24px; }
+  nav { display: flex; background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; background: none; border: 0; color: var(--dim); padding: 12px 0; font: inherit; font-weight: 600; }
+  nav button.on { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  /* Celular: una vista a la vez. */
+  main[data-tab="radar"] #radioView, main[data-tab="radio"] #radarView { display: none; }
+  /* Tablet o celular horizontal ancho: radar y radio lado a lado, sin pestañas. */
+  @media (min-width: 820px) and (min-aspect-ratio: 1/1) {
+    main { grid-template-columns: 1fr minmax(320px, 38%); }
+    main[data-tab] #radioView, main[data-tab] #radarView { display: flex; }
+    #radarView { display: block !important; }
+    #radioView { border-left: 1px solid var(--line); }
+    nav { display: none; }
+  }
+  .tools { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .tools button { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--line); background: rgba(22,29,36,.9);
+    color: var(--text); font: 600 18px system-ui; }
+  .tools button.on { color: var(--accent); border-color: var(--accent); }
+  .scale { position: absolute; left: 10px; bottom: 10px; color: var(--dim); font-size: 12px; text-align: center; min-width: 30px;
+    border-bottom: 2px solid var(--dim); border-left: 1px solid var(--dim); border-right: 1px solid var(--dim); box-sizing: border-box;
+    padding: 0 0 1px; }
+  #card { position: absolute; left: 10px; right: 10px; bottom: 10px; max-width: 420px; background: rgba(22,29,36,.96);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: none; }
+  #card.show { display: block; }
+  #card h3 { margin: 0 0 4px; font-size: 17px; display: flex; justify-content: space-between; gap: 8px; }
+  #card .row { color: var(--dim); }
+  #card .row b { color: var(--text); font-weight: 600; }
+  #card button { background: none; border: 0; color: var(--dim); font-size: 20px; line-height: 1; padding: 0 4px; }
+  /* Qué decir ahora, botones de sintonizar y el campo para escribir (parte C). */
+  #say { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 8px 10px;
+    padding-bottom: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px; max-height: 55%; }
+  #sayScroll { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  #step { font-size: 14px; }
+  #step:empty, #orders:empty, #actions:empty, #sugs:empty { display: none; }
+  #orders { color: var(--dim); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  #orders b { color: var(--text); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 16px; padding: 7px 11px;
+    font: inherit; font-size: 14px; text-align: left; max-width: 100%; }
+  .chip small { display: block; color: var(--dim); font-size: 11px; }
+  .chip.act { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .chip.sel { border-color: var(--pilot); }
+  #askBox { display: none; flex-direction: column; gap: 6px; }
+  #askBox.show { display: flex; }
+  #askBox h5 { margin: 4px 0 0; font-size: 12px; color: var(--dim); font-weight: 600; }
+  .input { display: flex; gap: 6px; align-items: center; }
+  .input input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); color: var(--text);
+    border-radius: 10px; padding: 10px; font: inherit; font-size: 16px; }
+  .input button { flex: none; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    font: inherit; font-weight: 600; padding: 10px 12px; }
+  .input button.send { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .input button.on { color: var(--accent); border-color: var(--accent); }
+  #via { color: var(--dim); font-size: 11px; }
+  /* Parte D: hojas de Plan y Ajustes, avisos del PC (con bep) y pushback. */
+  .hbtn { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 10px; font: 600 13px system-ui;
+    height: 36px; padding: 0 12px; flex: none; }
+  .sheet { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 6; display: none; flex-direction: column; background: var(--bg); }
+  .sheet.show { display: flex; }
+  .shead { display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: 8px; padding-top: max(8px, env(safe-area-inset-top));
+    background: var(--panel); border-bottom: 1px solid var(--line); min-height: 48px; }
+  .shead h2 { flex: 1; margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .close { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 10px; width: 40px; height: 36px; font-size: 22px; line-height: 1; }
+  .sbody { flex: 1; overflow-y: auto; padding: 12px; padding-bottom: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+  .sheet h4 { margin: 6px 0 0; text-transform: uppercase; letter-spacing: .4px; font-size: 12px; }
+  .set { display: flex; flex-direction: column; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+  .set.bool { flex-direction: row; align-items: center; gap: 10px; }
+  .set input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+  .set input[type=range] { width: 100%; accent-color: var(--accent); }
+  .set b { color: var(--accent); }
+  select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; font-size: 16px; }
+  .seg4 { grid-template-columns: repeat(4, 1fr); position: sticky; top: -12px; background: var(--bg); padding: 4px 0; z-index: 1; }
+  #planHead .st { color: var(--dim); font-size: 13px; }
+  .warn { color: var(--warn); font-size: 13px; }
+  .card2 { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .card2 ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--dim); }
+  .card2 details summary { color: var(--accent); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; font-size: 11px; }
+  tr.dim td { color: var(--dim); }
+  .rw { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip:disabled { opacity: .5; }
+  .chip .use { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3ecf6e; margin-right: 6px; }
+  .ic { display: inline-block; width: 18px; height: 18px; vertical-align: -4px; }
+  .ic svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .ic + .lb { margin-left: 6px; }
+  #notice { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 8; display: none; align-items: center; justify-items: center; background: rgba(0,0,0,.6); padding: 16px; }
+  #notice.show { display: grid; }
+  .nbox { background: var(--panel); border: 1px solid var(--accent); border-radius: 14px; padding: 16px; max-width: 440px; width: 100%;
+    max-height: 90vh; overflow-y: auto; box-shadow: 0 12px 32px rgba(0,0,0,.5); }
+  .nbox h3 { margin: 0 0 8px; font-size: 18px; }
+  .nbox p { margin: 0 0 14px; color: var(--text); }
+  .nbtns { display: flex; flex-direction: column; gap: 8px; }
+  .nbtns button { border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .nbtns button.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .nbtns button.danger { background: #c0392b; border-color: #c0392b; }
+  #toast { position: fixed; left: 10px; right: 10px; top: 56px; top: calc(56px + env(safe-area-inset-top)); z-index: 7; margin: 0 auto; max-width: 480px;
+    background: #2a2614; border: 1px solid var(--pilot); color: var(--text); border-radius: 12px; padding: 10px 12px; display: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+  #toast.show { display: block; }
+  #push { position: absolute; left: 10px; right: 64px; bottom: 10px; max-width: 420px; background: rgba(22,29,36,.97);
+    border: 1px solid var(--pilot); border-radius: 12px; padding: 10px 12px; display: none; flex-direction: column; gap: 8px; z-index: 2; }
+  #push.show { display: flex; }
+  #push .ph { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: var(--pilot); }
+  #push .ph button { background: none; border: 0; color: var(--dim); font-size: 18px; }
+  #push h4 { margin: 0; font-size: 12px; color: var(--dim); font-weight: 600; }
+  #push .hint { font-size: 12px; color: var(--dim); line-height: 1.3; }
+  #push .done { font-size: 15px; font-weight: 700; color: #3ecf6e; }
+  .pres { font-size: 13px; }
+  .pres.ok { color: #3ecf6e; } .pres.warn { color: var(--warn); } .pres.bad { color: #ff6b6b; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--pilot); }
+  #radarView.pushing #card { bottom: auto; top: 10px; right: 64px; }
+  #overlay { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: none; align-items: center; justify-items: center; background: rgba(15,20,25,.92); text-align: center; padding: 24px; z-index: 5; }
+  #overlay.show { display: grid; }
+  #overlay p { color: var(--dim); max-width: 360px; }
+  /* EFB del simulador (ADR-234): navegador antiguo sin "gap" en flex, con las barras de la tableta encima y a dedo o con láser. */
+  /* En un marco, el simulador solo ofrece una fuente sin acentos: se pide la Roboto de su propia EFB. */
+  @font-face { font-family: LuawSim; font-weight: 400; src: url(coui://html_ui/efb_ui/efb_os/Assets/fonts/Roboto/Roboto-Regular.ttf); }
+  @font-face { font-family: LuawSim; font-weight: 700; src: url(coui://html_ui/efb_ui/efb_os/Assets/fonts/Roboto/Roboto-Bold.ttf); }
+  html.efb, html.efb body { font-size: 16px; }
+  html.efb * { gap: 0 !important; } html.efb .seg { grid-gap: 6px !important; }
+  html.efb body, html.efb button, html.efb input { font-family: LuawSim, Roboto, "Segoe UI", sans-serif; }
+  html.efb body { user-select: none; -webkit-user-select: none; }
+  html.bars body { padding: 44px 0 52px; }
+  html.bars .sheet, html.bars #notice, html.bars #overlay { top: 44px; bottom: 52px; }
+  html.efb #toast { top: 68px; right: 74px; margin: 0; } html.bars #toast { top: 112px; } /* sin tapar los botones del mapa */
+  html.efb header > * + *, html.efb .shead > * + *, html.efb .set.bool > * + * { margin-left: 10px; }
+  html.efb .msg > * + *, html.efb .who > * + *, html.efb #card h3 > * + * { margin-left: 8px; }
+  html.efb .msg.pilot > * + * { margin-left: 0; margin-right: 8px; }
+  html.efb .input > * + * { margin-left: 6px; }
+  html.efb .sbody > * + * { margin-top: 10px; }
+  html.efb #lines > * + *, html.efb .tools > * + *, html.efb .nbtns > * + *, html.efb #push > * + * { margin-top: 8px; }
+  html.efb #say > * + *, html.efb #sayScroll > * + *, html.efb #askBox > * + *, html.efb .set > * + *, html.efb .card2 > * + * { margin-top: 6px; }
+  html.efb .set.bool > * + * { margin-top: 0; }
+  html.efb .chips, html.efb .rw { margin-bottom: -8px; }
+  html.efb .chips > *, html.efb .rw > * { margin: 0 8px 8px 0; }
+  html.efb #orders > * { margin: 0 10px 4px 0; }
+  html.efb .chip { padding: 11px 15px; border-radius: 20px; font-size: 16px; }
+  html.efb .chip small, html.efb #orders, html.efb .who, html.efb header .freq span { font-size: 13px; }
+  html.efb .tools button { width: 52px; height: 52px; }
+  html.efb .hbtn, html.efb #gear, html.efb #closeWin, html.efb .close { height: 42px; }
+  html.efb .hbtn { font-size: 15px; } html.efb #gear, html.efb #closeWin, html.efb .close { width: 46px; }
+  html.efb .set input[type=checkbox] { -webkit-appearance: none; border: 2px solid var(--dim); border-radius: 6px; background: var(--bg); width: 28px; height: 28px; margin: 0; }
+  html.efb .set input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+  html.efb .phone { display: none; }
+  /* Ese navegador encoge hasta cero lo que no cabe en una columna con desplazamiento: los mensajes salían unos sobre otros. */
+  html.efb #lines > *, html.efb #sayScroll > *, html.efb .sbody > *, html.efb #askBox > *, html.efb .card2 > *, html.efb #say > .input, html.efb #via { flex: none; }
+  html.efb #cfgList > * + *, html.efb #planBody > * + *, html.efb #planHead > * + * { margin-top: 10px; }
+  html.efb #say { max-height: 64%; }
+  #closeWin { display: none; } html.window #closeWin { display: inline-block; }
+  html.efb #push { max-width: 520px; } html.efb #push, html.efb #card { background: var(--panel); }
+  @media (min-width: 820px) and (min-aspect-ratio: 1/1) {
+    html.efb .chip { padding: 8px 12px; font-size: 15px; }
+    html.efb #say { max-height: 58%; }
+    html.efb #toast { right: auto; max-width: 45%; }
+  }
+  html.efb #step { order: -3; font-size: 16px; } html.efb #orders { order: -2; } html.efb #sugs.first { order: -1; }
+  html.efb ::-webkit-scrollbar { width: 8px; } html.efb ::-webkit-scrollbar-track { background: transparent; }
+  html.efb ::-webkit-scrollbar-thumb { background: #3a4854; border-radius: 4px; }
+  .pick { width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: left; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px; font: inherit; }
+  .plist { display: none; } .plist.show { display: block; }
+  .plist button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--text); padding: 12px; font: inherit; }
+  .plist button.on { color: var(--accent); font-weight: 600; }
+  .step { display: flex; align-items: center; }
+  .step button { width: 60px; height: 44px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; color: var(--text); }
+  .step b { flex: 1; text-align: center; font-size: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <span class="brand">LUAW</span>
+  <div class="freq"><b id="station"></b><span id="sub"></span></div>
+  <button id="planBtn" class="hbtn"></button>
+  <button id="gear" aria-label="settings" data-icon="gear"></button>
+  <button id="closeWin" aria-label="close" data-icon="x"></button>
+</header>
+<div id="cfgSheet" class="sheet">
+  <div class="shead"><h2 id="cfgTitle"></h2><button class="close" data-close="cfgSheet" data-icon="x"></button></div>
+  <div class="sbody">
+    <h4 id="modeTitle"></h4>
+    <div class="seg" id="modes"><button data-mode="Text"></button><button data-mode="Voice"></button><button data-mode="Copilot"></button></div>
+    <p class="hint" id="modeHint"></p>
+    <h4 id="phoneTitle" class="phone"></h4>
+    <label class="set bool phone"><input type="checkbox" id="beepOn"><span id="beepLabel"></span></label>
+    <div class="chips phone"><button class="chip" id="beepTest"></button></div>
+    <p class="hint phone" id="beepHint"></p>
+    <div id="cfgList"></div>
+  </div>
+</div>
+<div id="planSheet" class="sheet">
+  <div class="shead"><h2 id="planTitle"></h2><button class="close" data-close="planSheet" data-icon="x"></button></div>
+  <div class="sbody" id="planScroll">
+    <div id="planHead"></div>
+    <div class="seg seg4" id="planTabs"><button data-p="sum"></button><button data-p="dep"></button><button data-p="arr"></button><button data-p="route"></button></div>
+    <div id="planBody"></div>
+  </div>
+</div>
+<div id="notice"><div class="nbox"><h3 id="nTitle"></h3><p id="nText"></p><div class="nbtns" id="nBtns"></div></div></div>
+<div id="toast"></div>
+<main id="main" data-tab="radar">
+  <section id="radarView">
+    <canvas id="radar"></canvas>
+    <div class="tools">
+      <button id="zin" aria-label="+" data-icon="plus"></button>
+      <button id="zout" aria-label="−" data-icon="minus"></button>
+      <button id="follow" class="on" aria-label="center" data-icon="target"></button>
+      <button id="parked" class="on" aria-label="parked">P</button>
+    </div>
+    <div class="scale" id="scale"></div>
+    <div id="card"></div>
+    <div id="push"></div>
+  </section>
+  <section id="radioView">
+    <div id="lines"><div class="empty" id="noradio"></div></div>
+    <div id="say">
+      <div id="sayScroll">
+        <div id="step"></div>
+        <div id="orders"></div>
+        <div class="chips" id="actions"></div>
+        <div class="chips" id="sugs"></div>
+        <div id="askBox"></div>
+      </div>
+      <div class="input">
+        <button id="ask" aria-label="?">?</button>
+        <input id="text" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send">
+        <button id="send" class="send"></button>
+      </div>
+      <div id="via"></div>
+    </div>
+  </section>
+</main>
+<nav>
+  <button id="tabRadar" class="on">Radar</button>
+  <button id="tabRadio">Radio</button>
+</nav>
+<div id="overlay"><div><h2 id="ovTitle"></h2><p id="ovText"></p></div></div>
+<script>
+"use strict";
+// Esta página también se ve en la EFB del simulador (ADR-234), con un navegador de 2017: nada de { ...objeto }, ?., ??, catch sin
+// variable, replaceAll, flat, inset ni pointer events sin alternativa (lo vigila RemotePageCompatTests). &efb=1 la simula aquí.
+const query = new URLSearchParams(location.search), LOCAL = window.LUAW || {}; // LOCAL: lo pone LUAW en /efb
+const EFB = navigator.userAgent.indexOf("CoherentGT") >= 0 || query.get("efb") === "1";
+if (EFB) document.documentElement.classList.add("efb");
+if (query.get("panel")) document.documentElement.classList.add("window"); // ventana de la barra: con botón de cerrar
+if (EFB && !query.get("panel")) document.documentElement.classList.add("bars"); // en la barra no hay nada encima
+const FONT = EFB ? 'LuawSim, Roboto, "Segoe UI", sans-serif' : "system-ui, sans-serif";
+const es = (query.get("lang") || LOCAL.lang || navigator.language || "en").toLowerCase().startsWith("es");
+// Símbolos que la letra de la EFB no trae (salían como cuadrados): se cambian por otro parecido y, si no hay, se quitan.
+const SWAP = { "→": ">", "←": "<", "↑": "+", "↓": "-", "⚠": "!" };
+const tx = s => EFB ? String(s).replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\u0000-\u024F\u2010-\u2026\u2032\u2033\u20AC\u2122\u2212\u2248\u2264\u2265]/g, c => SWAP[c] || "").trim() : s;
+const ICONS = {
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/><circle cx="12" cy="12" r="6.5"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
+  target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  radio: '<path d="M12 11v10M8 21h8"/><circle cx="12" cy="8.5" r="2"/><path d="M7.5 12.5a6 6 0 0 1 0-8M16.5 12.5a6 6 0 0 0 0-8"/>',
+  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>', check: '<path d="M4 12.5l5 5L20 6.5"/>',
+  warn: '<path d="M12 3.5L2.5 20h19zM12 10v4.5M12 17.2v.3"/>', tug: '<path d="M2 16V8h9v8M11 11h5l4 3v2H2"/><circle cx="6.5" cy="17.5" r="2"/><circle cx="16.5" cy="17.5" r="2"/>',
+  up: '<path d="M6 15l6-6 6 6"/>', down: '<path d="M6 9l6 6 6-6"/>',
+  left: '<path d="M4 4v5h5M4.5 9a8 8 0 1 1-.5 5"/>', right: '<path d="M20 4v5h-5M19.5 9a8 8 0 1 0 .5 5"/>'
+};
+function icon(name) { const i = document.createElement("span"); i.className = "ic"; i.innerHTML = '<svg viewBox="0 0 24 24">' + ICONS[name] + "</svg>"; return i; }
+for (const b of document.querySelectorAll("[data-icon]")) b.appendChild(icon(b.dataset.icon));
+const T = es ? {
+  noKey: "Falta la clave", noKeyText: "Abre esta página escaneando el QR de LUAW (Configuración → Segunda pantalla).",
+  wrong: "Clave incorrecta", wrongText: "La clave cambió. Escanea de nuevo el QR que muestra LUAW.",
+  lost: "Reconectando…", lostText: "No se encuentra LUAW. ¿Está abierta y en la misma red wifi?",
+  noRadio: "Sin mensajes todavía.", radio: "Radio", parked: "estacionado", ground: "en tierra", from: "Ruta", alt: "Altitud",
+  speed: "Velocidad", dist: "Distancia", type: "Tipo", you: "Tú",
+  modeTitle: "Comunicación con el ATC", Text: "Texto", Voice: "Voz", Copilot: "Copiloto",
+  modeHint: "Cambia el modo en LUAW. En Voz se habla con el micrófono del PC.",
+  send: "Enviar", placeholder: "Escribe tu mensaje…", ask: "Qué puedo pedir", tune: "Sintonizar", squawk: "Transpondedor",
+  next: "Siguiente",
+  plan: "Plan", planTitle: "Plan de vuelo", cfgTitle: "Ajustes", sum: "Resumen", dep: "Salida", arr: "Llegada", route: "Ruta",
+  simbrief: "Cargar de SimBrief", reload: "Volver a buscar procedimientos", clear: "Quitar plan", cancel: "Cancelar",
+  clearQ: "¿Quitar el plan? La conversación con el ATC empieza de nuevo.", noPlan: "Sin plan. Cárgalo de SimBrief (con el ID guardado en LUAW) o ingrésalo en el PC.",
+  rwyDep: "Pista de salida", rwyArr: "Pista de llegada", inUse: "en uso", sid: "SID (selecciónala a mano en el FMS)", star: "STAR",
+  appr: "Aproximación", transition: "Transición", others: "Las demás", legs: "Tramos", fix: "Punto", via: "Vía", altPl: "Altitud",
+  none: "—", loading: "Cargando…",
+  pushTitle: "Pushback", pushAuto: "Automático", pushPlan: "Planear manual",
+  dragHint: "Arrastra el avión hasta donde debe quedar y gíralo con el punto de la nariz (dos dedos mueven el mapa).",
+  closePlanner: "Cerrar planeador", pushDone: "Pushback terminado",
+  start: "Iniciar pushback", stop: "Detener", reset: "Restablecer", heading: "Rumbo final",
+  phone: "Este móvil", beep: "Bep y vibración con los avisos", test: "Probar", beepHint: "El navegador activa el sonido después del primer toque en la pantalla."
+} : {
+  noKey: "Missing key", noKeyText: "Open this page by scanning the QR code in LUAW (Settings → Second screen).",
+  wrong: "Wrong key", wrongText: "The key changed. Scan the QR code shown in LUAW again.",
+  lost: "Reconnecting…", lostText: "LUAW can't be reached. Is it open and on the same Wi-Fi network?",
+  noRadio: "No messages yet.", radio: "Radio", parked: "parked", ground: "on ground", from: "Route", alt: "Altitude",
+  speed: "Speed", dist: "Distance", type: "Type", you: "You",
+  modeTitle: "Talking to ATC", Text: "Text", Voice: "Voice", Copilot: "Copilot",
+  modeHint: "Changes the mode in LUAW. In Voice you talk through the PC microphone.",
+  send: "Send", placeholder: "Type your message…", ask: "What can I request", tune: "Tune", squawk: "Transponder",
+  next: "Next",
+  plan: "Plan", planTitle: "Flight plan", cfgTitle: "Settings", sum: "Summary", dep: "Departure", arr: "Arrival", route: "Route",
+  simbrief: "Load from SimBrief", reload: "Search procedures again", clear: "Remove plan", cancel: "Cancel",
+  clearQ: "Remove the plan? The conversation with ATC starts over.", noPlan: "No plan. Load it from SimBrief (with the ID saved in LUAW) or enter it on the PC.",
+  rwyDep: "Departure runway", rwyArr: "Arrival runway", inUse: "in use", sid: "SID (select it manually in the FMS)", star: "STAR",
+  appr: "Approach", transition: "Transition", others: "Others", legs: "Legs", fix: "Fix", via: "Via", altPl: "Altitude",
+  none: "—", loading: "Loading…",
+  pushTitle: "Pushback", pushAuto: "Automatic", pushPlan: "Plan manually",
+  dragHint: "Drag the aircraft to where it should end up and turn it with the dot at the nose (two fingers move the map).",
+  closePlanner: "Close planner", pushDone: "Pushback complete",
+  start: "Start pushback", stop: "Stop", reset: "Reset", heading: "Final heading",
+  phone: "This phone", beep: "Beep and vibration on notices", test: "Test", beepHint: "The browser enables sound after the first tap on the screen."
+};
+for (const k of Object.keys(T)) T[k] = tx(T[k]);
+if (EFB) T.dragHint = T.dragHint.replace(/ \(.*\)/, ""); // sin gestos de dos dedos: fuera del avión se arrastra el mapa
+document.documentElement.lang = es ? "es" : "en";
+document.getElementById("station").textContent = tx("—");
+document.getElementById("tabRadio").textContent = T.radio;
+document.getElementById("noradio").textContent = T.noRadio;
+const $ = id => document.getElementById(id);
+
+// ---------- Controles (lista cerrada en LUAW: por ahora el modo de comunicación) ----------
+let mode = null, pendingMode = null, pendingAt = 0;
+$("modeTitle").textContent = T.modeTitle; $("modeHint").textContent = T.modeHint;
+for (const b of document.querySelectorAll("#modes button")) {
+  b.textContent = T[b.dataset.mode];
+  b.onclick = () => {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ cmd: "mode", value: b.dataset.mode }));
+    pendingMode = b.dataset.mode; pendingAt = performance.now(); showMode();
+  };
+}
+$("gear").onclick = () => sheet("cfgSheet", true);
+function showMode() {
+  // Mientras LUAW no confirma, el botón elegido queda marcado a medias (si en 3 s no confirma, vuelve al real).
+  if (pendingMode && (pendingMode === mode || performance.now() - pendingAt > 3000)) pendingMode = null;
+  for (const b of document.querySelectorAll("#modes button")) {
+    b.classList.toggle("on", b.dataset.mode === (pendingMode || mode));
+    b.classList.toggle("wait", !!pendingMode && b.dataset.mode === pendingMode);
+  }
+}
+function onState(m) {
+  mode = m.mode; showMode();
+  // Panel del PC: Radar ↔ Radar, Comunicaciones ↔ Radio (no se pisa un toque reciente del móvil que LUAW aún no vio).
+  if (m.panel && performance.now() - tabAt > 1500) tab(m.panel === "comms" ? "radio" : "radar", false);
+}
+function send(cmd, value) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify({ cmd, value })); return true; } return false; }
+setInterval(() => { if (pendingMode) showMode(); }, 1000);
+const key = query.get("k") || LOCAL.key;
+
+// ---------- Conexión (reconecta sola, con espera creciente) ----------
+let ws = null, retry = 0, everOpen = false;
+function overlay(title, text) { $("ovTitle").textContent = title || ""; $("ovText").textContent = text || ""; $("overlay").classList.toggle("show", !!title); }
+function connect() {
+  if (!key) { overlay(T.noKey, T.noKeyText); return; }
+  ws = new WebSocket(`ws://${location.host}/ws?k=${encodeURIComponent(key)}`);
+  ws.onopen = () => { retry = 0; everOpen = true; $("dot").classList.add("on"); overlay(); };
+  ws.onmessage = e => { try { const m = JSON.parse(e.data); if (m.t === "radio") onRadio(m); else if (m.t === "state") onState(m); else if (m.t === "say") onSay(m); else if (m.t === "airports") onAirports(m); else if (m.t === "plan") onPlan(m); else if (m.t === "alert") onAlert(m.d); else if (m.t === "fplan") onFplan(m.d); else if (m.t === "push") onPush(m.d); else if (m.t === "cfg") onCfg(m.d); else onRadar(m); } catch (err) { console.error(err); } };
+  ws.onclose = () => {
+    $("dot").classList.remove("on");
+    // Si nunca abrió, lo más probable es la clave (el servidor responde 403); igual se reintenta.
+    if (retry >= 2 && EFB && parent !== window) { parent.postMessage({ luaw: "lost" }, "*"); return; } // el marco vuelve a buscar LUAW
+    if (retry >= 2) overlay(everOpen ? T.lost : T.wrong, everOpen ? T.lostText : T.wrongText);
+    setTimeout(connect, Math.min(10000, 1000 * Math.pow(1.6, retry++)));
+  };
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && ws && ws.readyState > 1) { retry = 0; connect(); } });
+
+// ---------- Pestañas ----------
+let tabAt = -1e9;
+function tab(name, local) {
+  if (local) { tabAt = performance.now(); send("panel", name === "radio" ? "comms" : "radar"); }
+  if ($("main").dataset.tab === name) return;
+  $("main").dataset.tab = name; $("tabRadar").classList.toggle("on", name === "radar"); $("tabRadio").classList.toggle("on", name === "radio"); resize(); if (name === "radio") scrollEnd();
+}
+$("tabRadar").onclick = () => tab("radar", true);
+$("tabRadio").onclick = () => tab("radio", true);
+
+// ---------- Qué decir ahora y el campo de texto (parte C: el móvil manda la orden, LUAW la ejecuta) ----------
+$("send").textContent = T.send; $("text").placeholder = T.placeholder; $("ask").title = T.ask;
+let sayKey = "", sel = -1;
+function chip(text, sub, cls, onclick, ic) {
+  const b = document.createElement("button"); b.className = "chip" + (cls ? " " + cls : "");
+  if (ic) b.appendChild(icon(ic));
+  const l = document.createElement("span"); l.className = "lb"; l.textContent = tx(text); b.appendChild(l);
+  if (sub) { const s = document.createElement("small"); s.textContent = tx(sub); b.appendChild(s); }
+  b.onclick = onclick; return b;
+}
+function fill(t, i) { $("text").value = t; sel = i; for (const [j, c] of [...$("sugs").children].entries()) c.classList.toggle("sel", j === sel); }
+function onSay(m) {
+  const k = JSON.stringify(m); if (k === sayKey) return; sayKey = k;
+  $("step").textContent = tx(m.step || "");
+  const orders = $("orders"); orders.textContent = "";
+  for (const o of m.orders || []) { const d = document.createElement("span"); d.textContent = tx(o.l) + " "; const b = document.createElement("b"); b.textContent = tx(o.v); d.appendChild(b); orders.appendChild(d); }
+  const acts = $("actions"); acts.textContent = "";
+  if (m.tune) acts.appendChild(chip(m.tune, null, "act", () => send("tune", "step"), "radio"));
+  if (m.atis) acts.appendChild(chip(m.atis, null, "act", () => send("tune", "atis"), "radio"));
+  if (m.next) acts.appendChild(chip(T.next + ": " + m.next, null, "act", () => send("tune", "next"), "radio"));
+  if (m.squawk) acts.appendChild(chip(T.squawk + " " + m.squawk, null, "act", () => send("squawk", "clearance")));
+  const sugs = $("sugs"); sugs.textContent = ""; sel = -1; sugs.classList.toggle("first", !m.tune); // ya en la frecuencia: primero qué decir (EFB)
+  (m.sug || []).forEach((x, i) => sugs.appendChild(chip(x.t, x.s, "", () => fill(x.t, i))));
+  const box = $("askBox"); box.textContent = ""; let g = null;
+  for (const r of m.req || []) {
+    if (r.g !== g) { g = r.g; const h = document.createElement("h5"); h.textContent = tx(g); box.appendChild(h); box.appendChild(Object.assign(document.createElement("div"), { className: "chips" })); }
+    box.lastChild.appendChild(chip(r.t, r.h, "", () => { fill(r.t, -1); showAsk(false); $("text").focus(); }));
+  }
+  $("ask").style.display = (m.req || []).length ? "" : "none";
+  $("via").textContent = tx(m.via || "");
+}
+function showAsk(on) { $("askBox").classList.toggle("show", on); $("ask").classList.toggle("on", on); }
+$("ask").onclick = () => showAsk(!$("askBox").classList.contains("show"));
+function sendText() {
+  const t = $("text").value.trim();
+  if (!t || t.length > 200) return;
+  if (send("say", t)) { $("text").value = ""; sel = -1; showAsk(false); }
+}
+$("send").onclick = sendText;
+$("text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
+
+// ---------- Radio ----------
+let radioCount = -1, radioLast = "";
+function scrollEnd() { const l = $("lines"); l.scrollTop = l.scrollHeight; }
+function onRadio(m) {
+  $("station").textContent = tx((m.station || "—") + (m.freq && m.freq !== "—" ? "  " + m.freq : ""));
+  $("sub").textContent = tx([m.cs, m.phase].filter(Boolean).join(" · "));
+  const lines = m.lines || [];
+  const last = lines.length ? lines[lines.length - 1].time + lines[lines.length - 1].text : "";
+  if (lines.length === radioCount && last === radioLast) return;
+  radioCount = lines.length; radioLast = last;
+  const box = $("lines");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  box.textContent = "";
+  if (!lines.length) { const d = document.createElement("div"); d.className = "empty"; d.textContent = T.noRadio; box.appendChild(d); return; }
+  for (const l of lines) {
+    const row = document.createElement("div"); row.className = "msg " + l.kind + (l.me ? " me" : "");
+    const av = document.createElement("div"); av.className = "av"; av.textContent = l.av;
+    const b = document.createElement("div"); b.className = "bubble";
+    const who = document.createElement("div"); who.className = "who";
+    const n = document.createElement("span"); n.textContent = tx(l.who); const t = document.createElement("span"); t.textContent = l.time;
+    who.append(n, t);
+    const body = document.createElement("div"); body.className = "text"; body.textContent = tx(l.text);
+    b.append(who, body); row.append(av, b); box.appendChild(row);
+  }
+  if (atEnd) scrollEnd();
+}
+
+// ---------- Radar ----------
+const cv = $("radar"), ctx = cv.getContext("2d");
+let W = 0, H = 0, dpr = 1;
+let data = null, dataAt = 0;            // último mensaje y cuándo llegó (para proyectar entre mensajes)
+let pxPerNm = 24;                         // zoom
+let center = null, follow = true;         // centro del mapa (lat, lon) y si sigue al piloto
+let showParked = true, selected = null;
+function resize() {
+  const r = cv.getBoundingClientRect(); dpr = window.devicePixelRatio || 1;
+  W = r.width; H = r.height; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+}
+window.addEventListener("resize", resize);
+function onRadar(m) { data = m; dataAt = performance.now(); if (follow && m.me) center = { lat: m.me.lat, lon: m.me.lon }; updateCard(); }
+
+// Proyección local en millas náuticas (suficiente para 100 NM).
+function toXY(lat, lon) {
+  const k = Math.cos(center.lat * Math.PI / 180);
+  return [W / 2 + (lon - center.lon) * 60 * k * pxPerNm, H / 2 - (lat - center.lat) * 60 * pxPerNm];
+}
+function fromXY(x, y) {
+  const k = Math.cos(center.lat * Math.PI / 180);
+  return { lat: center.lat - (y - H / 2) / pxPerNm / 60, lon: center.lon + (x - W / 2) / pxPerNm / 60 / k };
+}
+// ---------- Colores y umbrales del radar de LUAW (RadarView) ----------
+// LUAW mide el zoom en px por metro; aquí es px por NM (px/m = pxPerNm / 1852).
+const C = { bg: "#0E1621", rwy: "#8A8F98", taxi: "#3C4A5C", pave: "#1C2735", park: "#6A7D94", holdM: "#E5484D", holdI: "#F5A524",
+  taxiName: "#B8A15A", rwyLabel: "#C8D1DC", stand: "#4A5B70", standName: "#8FA3BB", mark: "rgba(232,237,242,.85)",
+  arr: "rgba(61,220,132,.69)", dep: "rgba(76,155,255,.69)", mix: "rgba(245,165,36,.69)", flow: "rgba(95,212,200,.75)",
+  route: "rgba(232,121,249,.85)", holdBar: "#FF5A5F", plan: "#C77DFF", sid: "#7BE3A6", star: "#FF9F5A", app: "#4CC2FF",
+  rec: "#E8EDF2", cons: "#C8D1DC", traffic: "#9DB4D3", holding: "#F5A524", sel: "#4CC2FF", me: "#3DDC84",
+  labelBack: "rgba(14,22,33,.82)", coast: "#3B5470", border: "#4A4F63" };
+const S = { taxiName: .25, marks: .35, stands: .7, cons: .006, mapFull: .01, mapHide: .05, otherDetail: .01, groundLabels: .35 };
+const AIR_LABEL_PX_NM = 6;        // en el aire, nombres desde este zoom (antes se encimarían)
+const MIN_ICON_PX = 18;           // las siluetas nunca más chicas que esto (como en LUAW)
+const DEFAULT_SPAN = [11, 27, 16, 35, 60, 68];   // light, turboprop, bizjet, narrow, wide, quad
+const pxm = () => pxPerNm / 1852;
+
+// ---------- Mapa base (costas y fronteras, Natural Earth, dominio público) ----------
+let map = null;
+async function loadMap() {
+  try {
+    const r = await fetch(`/map.json?k=${encodeURIComponent(key)}`); if (!r.ok) return;
+    const m = await r.json();
+    const prep = lines => (lines || []).map(p => { let a = 180, b = -180, c = 90, d = -90; for (let i = 0; i < p.length; i += 2) { a = Math.min(a, p[i]); b = Math.max(b, p[i]); c = Math.min(c, p[i + 1]); d = Math.max(d, p[i + 1]); } return { p, box: [a, b, c, d] }; });
+    map = { coast: prep(m.coast || m.Coast), borders: prep(m.borders || m.Borders) }; layerVer++;
+  } catch (_) {}
+}
+
+// ---------- Aeropuertos y plan (llegan solo cuando cambian) ----------
+let airports = [], plan = null, layerVer = 0;
+function onAirports(m) {
+  airports = (m.list || []).map((a, idx) => {
+    const n = a.nodes || []; let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+    const grow = (la, lo) => { la0 = Math.min(la0, la); la1 = Math.max(la1, la); lo0 = Math.min(lo0, lo); lo1 = Math.max(lo1, lo); };
+    for (let i = 0; i < n.length; i += 2) grow(n[i], n[i + 1]);
+    for (const r of a.rwy || []) { grow(r[0], r[1]); grow(r[2], r[3]); }
+    if (la0 > la1 && a.ref) grow(a.ref[0], a.ref[1]);
+    const pave = new Map(); const p = a.pave || [];
+    for (let i = 0; i < p.length; i += 3) { const w = p[i + 2]; if (!pave.has(w)) pave.set(w, []); pave.get(w).push(p[i], p[i + 1]); }
+    return Object.assign({}, a, { main: idx === 0, pave, box: [la0, la1, lo0, lo1] });
+  });
+  if (!center && airports.length && airports[0].ref) center = { lat: airports[0].ref[0], lon: airports[0].ref[1] };
+  layerVer++;
+}
+function onPlan(m) {
+  plan = m; plan.procIdents = new Set();
+  for (const pr of m.procs || []) for (const w of pr.wps || []) if (!w[4]) plan.procIdents.add(w[2]);
+  layerVer++;
+}
+
+// ---------- Siluetas (las mismas PNG blancas de LUAW, teñidas una vez por color) ----------
+const SPRITES = ["light", "turboprop", "bizjet", "narrow", "wide", "quad"].map(n => { const i = new Image(); i.src = `/img/${n}.png`; return i; });
+const tinted = new Map();
+function sprite(kind, color) {
+  const img = SPRITES[kind]; if (!img || !img.complete || !img.naturalWidth) return null;
+  const k = kind + color; let c = tinted.get(k); if (c) return c;
+  c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext("2d"); g.drawImage(img, 0, 0); g.globalCompositeOperation = "source-in"; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  tinted.set(k, c); return c;
+}
+
+// ---------- Capa fija: mapa, aeropuertos, plan y procedimientos ----------
+// Se dibuja en un lienzo aparte el doble de la pantalla y cada cuadro solo se copia corrida. Mientras se pellizca se copia
+// estirada y se rehace al soltar: rehacer miles de tramos en cada cuadro sería pesado para un celular.
+let layer = null, lastZoomAt = 0;
+function vectorsDim() { return plan && (plan.taxi || []).length > 3 && data && data.me && !data.me.gnd; }
+function renderLayer() {
+  const mw = Math.round(W * 2), mh = Math.round(H * 2);
+  const c = layer && layer.c.width === Math.round(mw * dpr) && layer.c.height === Math.round(mh * dpr) ? layer.c : document.createElement("canvas");
+  c.width = Math.round(mw * dpr); c.height = Math.round(mh * dpr);
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, mw, mh);
+  const cl = center.lat, co = center.lon, k = Math.cos(cl * Math.PI / 180), z = pxPerNm, ox = mw / 2, oy = mh / 2;
+  const P = (la, lo) => [ox + (lo - co) * 60 * k * z, oy - (la - cl) * 60 * z];
+  const halfLon = mw / 2 / z / 60 / k, halfLat = mh / 2 / z / 60;
+  const view = [co - halfLon, co + halfLon, cl - halfLat, cl + halfLat];
+  const s = z / 1852, dim = vectorsDim();
+  drawWorld(g, P, view, s);
+  for (const a of airports) drawAirport(g, P, view, s, a);
+  if (plan) {
+    g.globalAlpha = dim ? .35 : 1;
+    drawPlanLine(g, P, s);
+    for (const pr of plan.procs || []) drawProcedure(g, P, s, pr);
+    g.globalAlpha = 1;
+    drawUserRoute(g, P);
+  }
+  layer = { c, lat: cl, lon: co, z, mw, mh, ver: layerVer, dim };
+}
+function drawLayer() {
+  if (!airports.length && !plan && !map) return;
+  const settling = performance.now() - lastZoomAt < 180 || pinch;
+  let f = 0, x = 0, y = 0;
+  if (layer && layer.ver === layerVer && layer.dim === vectorsDim()) {
+    f = pxPerNm / layer.z; [x, y] = toXY(layer.lat, layer.lon); x -= layer.mw / 2 * f; y -= layer.mh / 2 * f;
+    const covers = x <= 0 && y <= 0 && x + layer.mw * f >= W && y + layer.mh * f >= H;
+    if (!covers || (f !== 1 && !settling)) f = 0;
+  }
+  if (!f) { renderLayer(); f = 1; x = W / 2 - layer.mw / 2; y = H / 2 - layer.mh / 2; }
+  ctx.drawImage(layer.c, x, y, layer.mw * f, layer.mh * f);
+}
+
+function polyline(g, P, pts, step) {
+  g.beginPath(); let lx = -1e9, ly = -1e9;
+  for (let i = 0; i < pts.length; i += step) {
+    const [x, y] = P(pts[i], pts[i + 1]);
+    if (i === 0) g.moveTo(x, y); else if (Math.abs(x - lx) + Math.abs(y - ly) >= 1 || i >= pts.length - step) g.lineTo(x, y); else continue;
+    lx = x; ly = y;
+  }
+  g.stroke();
+}
+function drawWorld(g, P, view, s) {
+  // Como en LUAW: entero de lejos, se desvanece al acercarse y desaparece a escala de aeropuerto.
+  const op = Math.max(0, Math.min(1, (S.mapHide - s) / (S.mapHide - S.mapFull)));
+  if (!map || op <= 0) return;
+  g.globalAlpha = op;
+  const stroke = (lines, color, width, dash) => {
+    g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash); g.beginPath();
+    for (const l of lines) {
+      const b = l.box; if (b[1] < view[0] || b[0] > view[1] || b[3] < view[2] || b[2] > view[3]) continue;
+      const p = l.p; let lx = -1e9, ly = -1e9;
+      for (let i = 0; i < p.length; i += 2) {
+        const [x, y] = P(p[i + 1], p[i]);
+        if (i === 0) g.moveTo(x, y); else if (Math.abs(x - lx) + Math.abs(y - ly) >= 1.5 || i === p.length - 2) g.lineTo(x, y); else continue;
+        lx = x; ly = y;
+      }
+    }
+    g.stroke(); g.setLineDash([]);
+  };
+  stroke(map.borders, C.border, 1, [4, 3]); stroke(map.coast, C.coast, 1.2, []);
+  g.globalAlpha = 1;
+}
+function text(g, t, x, y, color, font, align) { g.font = font || "11px " + FONT; g.fillStyle = color; g.textAlign = align || "start"; g.fillText(tx(t), x, y); g.textAlign = "start"; }
+function drawAirport(g, P, view, s, a) {
+  const b = a.box; if (b[1] < view[2] || b[0] > view[3] || b[3] < view[0] || b[2] > view[1]) return;
+  const n = a.nodes || [], N = i => P(n[i * 2], n[i * 2 + 1]);
+  // Lejos, un aeropuerto del plan es solo su nombre.
+  if (!a.main && s < S.otherDetail) { const [x, y] = P(a.ref[0], a.ref[1]); text(g, a.icao, x, y + 18, C.standName, "11px " + FONT, "center"); }
+  // Pavimento con su ancho real y, encima, la línea central de las calles.
+  g.lineCap = "round"; g.lineJoin = "round"; g.strokeStyle = C.pave;
+  for (const [w, list] of a.pave) {
+    if (w * s < .4) continue;
+    g.lineWidth = w * s; g.beginPath();
+    for (let i = 0; i < list.length; i += 2) { const [x1, y1] = N(list[i]), [x2, y2] = N(list[i + 1]); g.moveTo(x1, y1); g.lineTo(x2, y2); }
+    g.stroke();
+  }
+  const t = a.taxi || [];
+  g.strokeStyle = C.taxi; g.lineWidth = 2; g.beginPath();
+  for (let i = 0; i < t.length; i += 2) { const [x1, y1] = N(t[i]), [x2, y2] = N(t[i + 1]); g.moveTo(x1, y1); g.lineTo(x2, y2); }
+  g.stroke(); g.lineCap = "butt";
+  if (a.main && plan) drawFlow(g, P, s);
+  // Pistas: gris; en uso, verde (llegadas), azul (salidas) o naranja (las dos), como en LUAW.
+  const arr = new Set((plan && plan.arr || []).map(x => x.toUpperCase())), dep = new Set((plan && plan.dep || []).map(x => x.toUpperCase()));
+  for (const r of a.rwy || []) {
+    const [x1, y1] = P(r[0], r[1]), [x2, y2] = P(r[2], r[3]);
+    g.lineWidth = Math.max(1, r[4] * s);
+    const ids = [String(r[5]).toUpperCase(), String(r[6]).toUpperCase()];
+    const isA = a.main && ids.some(i => arr.has(i)), isD = a.main && ids.some(i => dep.has(i));
+    g.strokeStyle = C.rwy; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+    if (isA || isD) { g.strokeStyle = isA && isD ? C.mix : isA ? C.arr : C.dep; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); }
+    if (s >= S.marks) runwayMarks(g, x1, y1, x2, y2, r[4], s);
+  }
+  // Puestos (puntos), puntos de espera y nombres.
+  const st = a.stands || [], dot = Math.max(1.5, Math.min(6, s * 15));
+  g.fillStyle = C.park;
+  for (const p of st) { const [x, y] = P(p[0], p[1]); g.beginPath(); g.arc(x, y, dot, 0, 2 * Math.PI); g.fill(); }
+  for (const h of a.holds || []) { const [x, y] = P(h[0], h[1]); g.fillStyle = h[2] ? C.holdM : C.holdI; g.beginPath(); g.arc(x, y, 3, 0, 2 * Math.PI); g.fill(); }
+  if (s >= S.taxiName) for (const m of a.names || []) { const [x, y] = P(m[0], m[1]); text(g, m[2], x, y + 4, C.taxiName, "10px " + FONT, "center"); }
+  if (a.main || s >= S.otherDetail) {
+    for (const r of a.rwy || []) {
+      const [x1, y1] = P(r[0], r[1]), [x2, y2] = P(r[2], r[3]); const len = Math.hypot(x2 - x1, y2 - y1) || 1, ux = (x2 - x1) / len, uy = (y2 - y1) / len, d = 120 * s;
+      text(g, r[5], x1 - ux * d, y1 - uy * d + 4, C.rwyLabel, "600 11px " + FONT, "center");
+      text(g, r[6], x2 + ux * d, y2 + uy * d + 4, C.rwyLabel, "600 11px " + FONT, "center");
+    }
+  }
+  if (s >= S.stands) {
+    g.strokeStyle = C.stand; g.lineWidth = 1;
+    for (const p of st) { const [x, y] = P(p[0], p[1]); const r = p[2] * s; g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.stroke(); text(g, p[3], x, y + r + 12, C.standName, "10px " + FONT, "center"); }
+  }
+}
+// Marcas de pista (bordes, umbral, zonas de contacto, línea central), las mismas medidas que dibuja LUAW.
+function runwayMarks(g, x1, y1, x2, y2, widthM, s) {
+  const lenPx = Math.hypot(x2 - x1, y2 - y1); if (!lenPx) return;
+  const ax = (x2 - x1) / lenPx, ay = (y2 - y1) / lenPx, cx = -ay, cy = ax, lengthM = lenPx / s;
+  g.fillStyle = C.mark; g.beginPath();
+  const rect = (f, t, l, r) => {
+    const p = (al, ac) => [x1 + (ax * al + cx * ac) * s, y1 + (ay * al + cy * ac) * s];
+    const a = p(f, l), b = p(t, l), c = p(t, r), d = p(f, r);
+    g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.lineTo(c[0], c[1]); g.lineTo(d[0], d[1]); g.closePath();
+  };
+  const half = widthM / 2;
+  rect(0, lengthM, half - 1.5, half - .6); rect(0, lengthM, -half + .6, -half + 1.5);
+  const stripes = Math.max(4, Math.min(16, Math.floor((widthM - 6) / 3.6))), sw = 1.8, span = stripes * sw * 2 - sw;
+  for (const [from, dir] of [[6, 1], [lengthM - 6, -1]]) {
+    for (let i = 0; i < stripes; i++) { const left = -span / 2 + i * sw * 2; if (Math.abs(left + sw / 2) < 2.5) continue; rect(from, from + dir * 30, left, left + sw); }
+    if (lengthM > 1500) { const aim = from + dir * 400, wz = Math.min(9, widthM / 5); rect(aim, aim + dir * 45, 6, 6 + wz); rect(aim, aim + dir * 45, -6 - wz, -6); }
+  }
+  for (let m = 60; m + 30 < lengthM - 60; m += 50) rect(m, m + 30, -.6, .6);
+  g.fill();
+}
+// Flechas de sentido único de las calles (chevrón: punta 6 m adelante, brazos de 8 m a ±150°, 3 m de grosor).
+function drawFlow(g, P, s) {
+  const f = plan.flow || []; if (!f.length) return;
+  g.strokeStyle = C.flow; g.lineWidth = Math.max(1, 3 * s); g.lineCap = "round"; g.beginPath();
+  for (let i = 0; i < f.length; i += 3) {
+    const [x, y] = P(f[i], f[i + 1]); const h = f[i + 2] * Math.PI / 180;
+    const tx = x + Math.sin(h) * 6 * s, ty = y - Math.cos(h) * 6 * s;
+    for (const d of [150, -150]) { const a = h + d * Math.PI / 180; g.moveTo(tx + Math.sin(a) * 8 * s, ty - Math.cos(a) * 8 * s); g.lineTo(tx, ty); }
+  }
+  g.stroke(); g.lineCap = "butt";
+}
+function drawPlanLine(g, P, s) {
+  const line = plan.line || [];
+  if (line.length >= 4) { g.strokeStyle = C.plan; g.lineWidth = 2; g.setLineDash([4, 3]); polyline(g, P, line, 2); g.setLineDash([]); }
+  for (const f of plan.fixes || []) {
+    const [x, y] = P(f[0], f[1]); g.fillStyle = C.plan; g.beginPath(); g.arc(x, y, 3, 0, 2 * Math.PI); g.fill();
+    if (f[2] && !plan.procIdents.has(f[2])) text(g, f[2], x + 6, y - 4, C.plan);
+  }
+}
+function drawProcedure(g, P, s, pr) {
+  const color = { sid: C.sid, star: C.star, app: C.app, rec: C.rec }[pr.kind] || C.app;
+  g.strokeStyle = color; g.lineWidth = 2;
+  for (const seg of pr.segs || []) {
+    if ((seg.p || []).length < 4) continue;
+    g.setLineDash(pr.kind === "rec" ? [6, 4] : seg.ap ? [3, 3] : []); polyline(g, P, seg.p, 2);
+  }
+  g.setLineDash([]);
+  let first = true;
+  for (const w of pr.wps || []) {
+    const [x, y] = P(w[0], w[1]);
+    if (w[4]) { g.beginPath(); g.arc(x, y, 3, 0, 2 * Math.PI); g.stroke(); } else { g.fillStyle = color; g.fillRect(x - 3, y - 3, 6, 6); }
+    text(g, first ? `${w[2]}  ${pr.name}` : w[2], x + 6, y - 4, color); first = false;
+    if (s >= S.cons && w[3]) text(g, w[3], x + 6, y + 14, C.cons, "10px " + FONT);
+  }
+}
+function drawUserRoute(g, P) {
+  const r = plan.taxi || []; if (r.length < 4) return;
+  g.strokeStyle = C.route; g.lineWidth = 5; g.lineCap = "round"; g.lineJoin = "round"; polyline(g, P, r, 2); g.lineCap = "butt";
+  if (!plan.hold) return;
+  // Barra roja perpendicular a la ruta en el punto de espera.
+  const [hx, hy] = P(plan.hold[0], plan.hold[1]), [bx, by] = P(r[Math.max(0, r.length - 4)], r[Math.max(1, r.length - 3)]);
+  const len = Math.hypot(hx - bx, hy - by), ux = len ? -(hy - by) / len * 12 : 12, uy = len ? (hx - bx) / len * 12 : 0;
+  g.strokeStyle = C.holdBar; g.lineWidth = 4; g.beginPath(); g.moveTo(hx - ux, hy - uy); g.lineTo(hx + ux, hy + uy); g.stroke();
+}
+
+// ---------- Aviones (cada cuadro, con la posición proyectada) ----------
+// Posición estimada ahora (rumbo y velocidad, como mucho 2 s después del mensaje).
+function moved(o, dt) {
+  if (!o.gs || o.gs < 2 || o.parked) return [o.lat, o.lon];
+  const nm = o.gs * Math.min(dt, 2) / 3600, h = o.hdg * Math.PI / 180;
+  return [o.lat + nm * Math.cos(h) / 60, o.lon + nm * Math.sin(h) / 60 / Math.cos(o.lat * Math.PI / 180)];
+}
+function ta() { return plan && plan.ta > 0 ? plan.ta : 18000; }
+function altText(o) { return o.alt > ta() ? "FL" + String(Math.round(o.alt / 100)).padStart(3, "0") : Math.round(o.alt / 10) * 10 + " ft"; }
+function plane(x, y, hdg, size, color) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(hdg * Math.PI / 180); ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(0, -size); ctx.lineTo(size * .7, size * .8); ctx.lineTo(0, size * .4); ctx.lineTo(-size * .7, size * .8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+// Silueta a escala (envergadura real) con mínimo de 18 px; sin silueta, la flecha.
+function aircraft(x, y, o, color) {
+  const kind = o.sh >= 0 && o.sh < 6 ? o.sh : 3, img = sprite(kind, color);
+  if (!img) { plane(x, y, o.hdg, 8, color); return; }
+  const span = Math.max((o.span > 0 ? o.span : DEFAULT_SPAN[kind]) * pxm(), MIN_ICON_PX), len = span * img.height / img.width;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(o.hdg * Math.PI / 180); ctx.drawImage(img, -span / 2, -len / 2, span, len); ctx.restore();
+}
+// En la EFB cada cuadro lo paga el simulador: 10 por segundo, 30 al tocar y ninguno con la app cerrada.
+// Se dibuja cuando el simulador pide cuadro; si deja de pedirlos (pasa: 0 en 2 s medidos), sigue un temporizador, y sin toques
+// solo uno por segundo.
+let drawnAt = 0, paused = false, frameAt = 0, touchedAt = 0;
+function frame() {
+  requestAnimationFrame(frame); frameAt = performance.now();
+  if (EFB) efbTick(); else draw();
+}
+function efbTick() {
+  const now = performance.now(), touching = now - touchedAt < 1500;
+  if (now - drawnAt >= (touching ? 30 : now - frameAt < 2000 ? 95 : 1000)) { drawnAt = now; draw(); showCanvas(); }
+}
+// El navegador del simulador no repinta un lienzo aunque se dibuje en él (medido con su depurador: 66 dibujos, 0 pintados): el mapa se
+// quedaba pegado hasta que cambiaba otra cosa. Un cambio de estilo invisible en cada dibujo lo obliga.
+let flip = false;
+function showCanvas() { flip = !flip; cv.style.opacity = flip ? "0.999" : "1"; }
+if (EFB) {
+  for (const t of ["mousedown", "mousemove", "mouseup", "wheel"]) document.addEventListener(t, () => { touchedAt = performance.now(); }, true);
+  setInterval(() => { if (performance.now() - frameAt > 250) efbTick(); }, 33);
+}
+function draw() {
+  if (document.hidden || paused || !W || !H) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  if (!center) return;
+  const dt = (performance.now() - dataAt) / 1000;
+  if (follow && data && data.me) { const [la, lo] = moved(data.me, dt); center = { lat: la, lon: lo }; }
+  drawLayer();
+  // Pushback manual que se está planeando (amarillo punteado, como el avión del piloto).
+  if (push && push.open && push.path && push.path.length > 1) {
+    ctx.strokeStyle = C.me; ctx.lineWidth = 3; ctx.setLineDash([8, 6]); ctx.beginPath();
+    push.path.forEach((p, i) => { const [x, y] = toXY(p.latDeg, p.lonDeg); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  drawPushEnd();
+  const s = pxm();
+  ctx.font = "11px " + FONT;
+  for (const o of (data && data.traffic) || []) {
+    if (o.parked && !showParked) continue;
+    const [x, y] = toXY(...moved(o, dt));
+    if (x < -60 || y < -60 || x > W + 60 || y > H + 60) continue;
+    const sel = selected === o.id, color = sel ? C.sel : o.hold ? C.holding : C.traffic;
+    aircraft(x, y, o, color);
+    if (sel) { ctx.strokeStyle = C.sel; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 12, 0, 2 * Math.PI); ctx.stroke(); }
+    // Nombres solo desde cierto zoom (en tierra mucho más cerca) para no saturar; el elegido, siempre.
+    const show = sel || (o.parked ? s >= S.stands : o.gnd ? s >= S.groundLabels : pxPerNm >= AIR_LABEL_PX_NM);
+    if (!show) continue;
+    ctx.fillStyle = color;
+    if (o.parked) { ctx.fillText(tx(o.cs + (o.type ? " " + o.type : "")), x + 9, y + 4); continue; }
+    ctx.fillText(tx(o.cs + (o.to && !o.gnd ? " · " + o.to : "")), x + 9, y - 2);
+    ctx.fillText(tx((o.gnd ? Math.round(o.gs) + " kt" : altText(o) + (o.trend > 0 ? "↑" : o.trend < 0 ? "↓" : "") + " " + Math.round(o.gs) + " kt") + (o.phase ? " · " + o.phase : "")), x + 9, y + 11);
+  }
+  if (data && data.me) {
+    const me = data.me, [x, y] = toXY(...moved(me, dt));
+    aircraft(x, y, me, C.me);
+    const label = `${altText(me)}  ${Math.round(me.gs)} kt`, w = ctx.measureText(label).width;
+    ctx.fillStyle = C.labelBack; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x + 9, y - 10, w + 6, 16, 3) : ctx.rect(x + 9, y - 10, w + 6, 16); ctx.fill();
+    ctx.fillStyle = C.me; ctx.fillText(label, x + 12, y + 2);
+  }
+  // Escala: una distancia redonda que mida unos 80 px.
+  const steps = [50 / 1852, 100 / 1852, 200 / 1852, 500 / 1852, 1000 / 1852, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+  const nm = steps.find(n => n * pxPerNm >= 70) || 500, el = $("scale"),
+    text = nm < 1 ? Math.round(nm * 1852) + " m" : nm + " NM", width = Math.round(nm * pxPerNm) + "px";
+  if (el.textContent !== text) el.textContent = text;
+  if (el.style.width !== width) el.style.width = width;
+}
+
+// Toques: arrastrar mueve el mapa, pellizcar hace zoom, tocar un avión abre su tarjeta.
+// El zoom deja quieto el punto bajo los dedos (o el cursor); siguiendo al piloto, lo deja a él en el centro.
+const pts = new Map(); let pinch = null, dragFrom = null, movedPx = 0;
+function mid() { const [a, b] = [...pts.values()]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.hypot(a[0] - b[0], a[1] - b[1])]; }
+function down(e) {
+  if (e.pointerType) cv.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (pts.size === 1 && pushGrab(e.offsetX, e.offsetY)) { movedPx = 99; dragFrom = null; return; }
+  if (pts.size === 1) { movedPx = 0; dragFrom = [e.offsetX, e.offsetY]; }
+  if (pts.size === 2) { pushDrop(); const [x, y, d] = mid(); pinch = { d, z: pxPerNm, x, y }; dragFrom = null; movedPx = 99; }
+}
+function move(e) {
+  if (!pts.has(e.pointerId) || !center) return;
+  pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (pushDrag) { pushMove(e.offsetX, e.offsetY); return; }
+  if (pts.size === 2 && pinch) {
+    const [x, y, d] = mid();
+    zoomAt(pinch.z * d / pinch.d, x, y);
+    // Mover los dos dedos juntos también arrastra el mapa.
+    if (!follow) pan(x - pinch.x, y - pinch.y);
+    pinch.x = x; pinch.y = y;
+    return;
+  }
+  if (dragFrom) {
+    const dx = e.offsetX - dragFrom[0], dy = e.offsetY - dragFrom[1]; movedPx += Math.abs(dx) + Math.abs(dy);
+    if (movedPx > 6) { setFollow(false); pan(dx, dy); dragFrom = [e.offsetX, e.offsetY]; }
+  }
+}
+function up(e) {
+  const was = pts.size; pts.delete(e.pointerId);
+  pushDrop();
+  if (was === 1 && movedPx <= 6) tap(e.offsetX, e.offsetY);
+  pinch = null;
+  // Al soltar un dedo del pellizco, el otro sigue arrastrando desde donde está (sin salto).
+  dragFrom = pts.size === 1 ? [...pts.values()][0] : null;
+}
+if (window.PointerEvent && !EFB) {
+  cv.addEventListener("pointerdown", down); cv.addEventListener("pointermove", move); cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+} else {
+  // La EFB solo manda ratón (también con el dedo o el láser): se sigue en toda la página, aunque salga del mapa.
+  const at = e => { const r = cv.getBoundingClientRect(); return { pointerId: 1, offsetX: e.clientX - r.left, offsetY: e.clientY - r.top }; };
+  cv.addEventListener("mousedown", e => down(at(e)));
+  document.addEventListener("mousemove", e => { if (pts.size) move(at(e)); });
+  document.addEventListener("mouseup", e => { if (pts.size) up(at(e)); });
+}
+cv.addEventListener("wheel", e => { e.preventDefault(); zoomAt(pxPerNm * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.offsetX, e.offsetY); }, { passive: false });
+function pan(dx, dy) { if (center) center = fromXY(W / 2 - dx, H / 2 - dy); }
+function zoomAt(z, x, y) {
+  z = Math.max(1.2, Math.min(3000, z)); lastZoomAt = performance.now();
+  if (!center || follow) { pxPerNm = z; return; }
+  const before = fromXY(x, y); pxPerNm = z;
+  // Dos pasadas: al mover el centro cambia un poco la escala este-oeste (coseno de la latitud).
+  for (let i = 0; i < 2; i++) { const after = fromXY(x, y); center = { lat: center.lat + before.lat - after.lat, lon: center.lon + before.lon - after.lon }; }
+}
+$("zin").onclick = () => zoomAt(pxPerNm * 1.5, W / 2, H / 2);
+$("zout").onclick = () => zoomAt(pxPerNm / 1.5, W / 2, H / 2);
+function setFollow(on) { follow = on; $("follow").classList.toggle("on", on); if (on && data && data.me) center = { lat: data.me.lat, lon: data.me.lon }; }
+$("follow").onclick = () => setFollow(true);
+$("parked").onclick = () => { showParked = !showParked; $("parked").classList.toggle("on", showParked); };
+function tap(x, y) {
+  if (!data) return;
+  const dt = (performance.now() - dataAt) / 1000; let best = null, bd = 28;
+  for (const o of data.traffic || []) { if (o.parked && !showParked) continue; const [ox, oy] = toXY(...moved(o, dt)); const d = Math.hypot(ox - x, oy - y); if (d < bd) { bd = d; best = o; } }
+  selected = best ? best.id : null; updateCard();
+}
+function updateCard() {
+  const card = $("card"); const o = data && selected != null ? (data.traffic || []).find(t => t.id === selected) : null;
+  if (!o) { card.classList.remove("show"); return; }
+  card.classList.add("show"); card.textContent = "";
+  const h = document.createElement("h3"); const n = document.createElement("span"); n.textContent = tx(o.cs + (o.type ? "  " + o.type : ""));
+  const x = document.createElement("button"); x.appendChild(icon("x")); x.onclick = () => { selected = null; updateCard(); }; h.append(n, x); card.appendChild(h);
+  const row = (k, v) => { if (!v) return; const d = document.createElement("div"); d.className = "row"; d.append(k + ": "); const b = document.createElement("b"); b.textContent = tx(v); d.appendChild(b); card.appendChild(d); };
+  row(T.from, o.from && o.to ? o.from + " → " + o.to : (o.to || o.from));
+  row(T.alt, o.parked ? T.parked : o.gnd ? T.ground : altText(o));
+  row(T.speed, o.parked ? "" : Math.round(o.gs) + " kt");
+  row(T.dist, o.nm != null ? o.nm + " NM" : "");
+}
+
+// ---------- Parte D: avisos del PC, plan de vuelo, pushback y ajustes (el móvil elige entre lo que LUAW mandó) ----------
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = tx(text); return e; }
+function sheet(id, on) { $(id).classList.toggle("show", on); }
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => sheet(b.dataset.close, false);
+$("planBtn").textContent = T.plan; $("planTitle").textContent = T.planTitle; $("cfgTitle").textContent = T.cfgTitle;
+$("phoneTitle").textContent = T.phone; $("beepLabel").textContent = T.beep; $("beepTest").append(icon("bell"), " " + T.test); $("beepHint").textContent = T.beepHint;
+
+// Bep (generado aquí, sin archivos) y vibración. El navegador solo deja sonar después de un toque del usuario.
+let actx = null, beepOn = true, tapped = false;
+try { beepOn = localStorage.getItem("luawBeep") !== "0"; } catch (_) {}
+$("beepOn").checked = beepOn;
+$("beepOn").onchange = () => { beepOn = $("beepOn").checked; try { localStorage.setItem("luawBeep", beepOn ? "1" : "0"); } catch (_) {} };
+function unlockAudio() {
+  tapped = true;
+  try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === "suspended") actx.resume(); } catch (_) {}
+}
+document.addEventListener("pointerdown", unlockAudio, true);
+function beep(times) {
+  if (!beepOn) return;
+  try { if (tapped && navigator.vibrate) navigator.vibrate(times > 1 ? [120, 80, 120] : 120); } catch (_) {}
+  if (!actx || actx.state !== "running") return;
+  const t0 = actx.currentTime;
+  for (let i = 0; i < times; i++) {
+    const o = actx.createOscillator(), g = actx.createGain(), t = t0 + i * 0.22;
+    o.type = "sine"; o.frequency.value = 880;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.18);
+  }
+}
+$("beepTest").onclick = () => { unlockAudio(); setTimeout(() => beep(2), 50); };
+
+// Avisos: el modal abierto en el PC (se contesta aquí o allá; el primero lo cierra) y el aviso corto.
+let noticeId = 0, noticeShown = 0, toastId = 0, toastTimer = 0;
+function onAlert(d) {
+  d = d || {};
+  const n = d.notice, t = d.toast;
+  const newNotice = n && n.id !== noticeId, newToast = t && t.id !== toastId;
+  if (n) noticeId = n.id;
+  if (t) toastId = t.id;
+  if (newNotice) beep(2); else if (newToast) beep(1);
+  showNotice(n);
+  if (newToast) {
+    $("toast").textContent = tx(t.text); $("toast").classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("show"), 8000);
+  }
+  if (!t) $("toast").classList.remove("show");
+}
+$("toast").onclick = () => $("toast").classList.remove("show");
+// Pregunta propia de la página (la EFB no abre las del navegador). Un aviso del PC la reemplaza.
+function confirmBox(title, yes, run) {
+  noticeShown = -1; $("nTitle").textContent = title; $("nText").textContent = "";
+  const btns = $("nBtns"); btns.textContent = "";
+  const close = () => { noticeShown = 0; $("notice").classList.remove("show"); };
+  const p = el("button", "pri danger", yes); p.onclick = () => { close(); run(); };
+  const c = el("button", null, T.cancel); c.onclick = close;
+  btns.append(p, c); $("notice").classList.add("show");
+}
+function showNotice(n) {
+  if (!n && noticeShown === -1) return;
+  if (!n) { $("notice").classList.remove("show"); noticeShown = 0; return; }
+  if (noticeShown === n.id) return;
+  noticeShown = n.id;
+  $("nTitle").textContent = tx(n.title); $("nText").textContent = tx(n.text);
+  const btns = $("nBtns"); btns.textContent = "";
+  const answer = which => { if (send("notice", which + ":" + n.id)) $("notice").classList.remove("show"); };
+  const p = el("button", "pri" + (n.danger ? " danger" : ""), n.primary); p.onclick = () => answer("p"); btns.appendChild(p);
+  if (n.secondary) { const s = el("button", null, n.secondary); s.onclick = () => answer("s"); btns.appendChild(s); }
+  $("notice").classList.add("show");
+}
+
+// Plan de vuelo: lo mismo que el panel del PC (resumen, salida, llegada y ruta).
+let fplan = null, fplanKey = "", planTab = "sum";
+$("planBtn").onclick = () => { sheet("planSheet", true); renderPlan(); };
+for (const b of document.querySelectorAll("#planTabs button")) {
+  b.textContent = T[b.dataset.p];
+  b.onclick = () => { planTab = b.dataset.p; renderPlan(); $("planScroll").scrollTop = 0; };
+}
+function onFplan(d) { const k = JSON.stringify(d); if (k === fplanKey) return; fplanKey = k; fplan = d; renderPlan(); }
+function renderPlan() {
+  for (const b of document.querySelectorAll("#planTabs button")) b.classList.toggle("on", b.dataset.p === planTab);
+  const head = $("planHead"), body = $("planBody"), d = fplan;
+  head.textContent = ""; body.textContent = "";
+  if (!d) return;
+  const keep = $("planScroll").scrollTop;
+  head.appendChild(el("b", null, d.title));
+  if (d.loading || d.status) head.appendChild(el("div", "st", d.loading ? T.loading : d.status));
+  const acts = el("div", "chips");
+  if (d.canLoad) acts.appendChild(chip(T.simbrief, null, "act", () => send("plan", "simbrief")));
+  if (d.hasPlan) {
+    acts.appendChild(chip(T.reload, null, "", () => send("plan", "reload")));
+    acts.appendChild(chip(T.clear, null, "", () => confirmBox(T.clearQ, T.clear, () => send("plan", "clear"))));
+  }
+  head.appendChild(acts);
+  $("planTabs").style.display = d.hasPlan ? "" : "none";
+  if (!d.hasPlan) { body.appendChild(el("p", "hint", T.noPlan)); return; }
+  if (planTab === "sum") {
+    for (const w of d.warnings || []) { const e = el("div", "warn"); e.append(icon("warn"), " " + tx(w)); body.appendChild(e); }
+    const c = el("div", "card2"), tb = el("table");
+    for (const r of d.summary || []) { const tr = el("tr"); tr.append(el("th", null, r.name), el("td", null, r.value)); tb.appendChild(tr); }
+    c.appendChild(tb); body.appendChild(c);
+    if (d.runwayNote) body.appendChild(el("p", "hint", d.runwayNote));
+    if (d.procedureStatus) body.appendChild(el("p", "hint", d.procedureStatus));
+  } else if (planTab === "dep") {
+    body.appendChild(runwayBox(d.departure, "deprwy", T.rwyDep));
+    body.appendChild(procBox(d.sid, "sid", "sidtr", T.sid));
+  } else if (planTab === "arr") {
+    body.appendChild(runwayBox(d.arrival, "arrrwy", T.rwyArr));
+    body.appendChild(procBox(d.star, "star", "startr", T.star));
+    body.appendChild(procBox(d.approach, "appr", "apprtr", T.appr));
+  } else {
+    const c = el("div", "card2"), tb = el("table"), hr = el("tr");
+    hr.append(el("th", null, T.fix), el("th", null, T.via), el("th", null, T.altPl)); tb.appendChild(hr);
+    for (const f of d.fixes || []) { const tr = el("tr", f.sidStar ? "dim" : null); tr.append(el("td", null, f.ident), el("td", null, f.airway), el("td", null, f.altitude)); tb.appendChild(tr); }
+    c.appendChild(tb); body.appendChild(c);
+  }
+  $("planScroll").scrollTop = keep;
+}
+function runwayBox(r, field, title) {
+  const c = el("div", "card2"); c.appendChild(el("h4", null, title));
+  const row = el("div", "rw");
+  for (const o of r.options || []) {
+    const b = chip(o.ident, o.note || null, o.ident === r.selected ? "sel" : "", () => send("pick", field + "|" + o.ident));
+    if (o.inUse) b.insertBefore(el("span", "use"), b.firstChild);
+    b.disabled = !r.canPick; row.appendChild(b);
+  }
+  if (!(r.options || []).length) row.appendChild(el("span", "hint", T.none));
+  c.appendChild(row);
+  if (r.hint) c.appendChild(el("p", "hint", r.hint));
+  return c;
+}
+function select(options, value, onchange) {
+  if (EFB) return pickList(options, value, onchange);
+  const s = el("select");
+  for (const o of options) { const op = el("option", null, o); op.value = o; s.appendChild(op); }
+  s.value = value == null ? "" : value; if (value == null) s.selectedIndex = -1;
+  s.onchange = () => onchange(s.value); return s;
+}
+// La lista desplegable del navegador no se abre dentro de la EFB: un botón que despliega las opciones en la misma página.
+function pickList(options, value, onchange) {
+  const box = el("div"), b = el("button", "pick"), cur = el("span", null, value == null ? T.none : value), list = el("div", "plist");
+  b.append(cur, icon("down")); b.onclick = () => list.classList.toggle("show");
+  for (const o of options) {
+    const i = el("button", o === value ? "on" : null, o);
+    i.onclick = () => { cur.textContent = tx(o); list.classList.remove("show"); for (const x of list.children) x.classList.toggle("on", x === i); onchange(o); };
+    list.appendChild(i);
+  }
+  box.append(b, list); return box;
+}
+// Y en vez de la barra deslizante, menos y más (unos 20 pasos de punta a punta).
+function stepper(s, onchange) {
+  const min = +s.min, max = +s.max, one = +s.step || 1, by = Math.max(one, Math.round((max - min) / 20 / one) * one); let v = +s.value;
+  const box = el("div", "step"), out = el("b", null, v), m = el("button"), p = el("button");
+  const go = d => { const n = Math.max(min, Math.min(max, +(v + d).toFixed(4))); if (n === v) return; v = n; out.textContent = v; onchange(v); };
+  m.appendChild(icon("minus")); p.appendChild(icon("plus")); m.onclick = () => go(-by); p.onclick = () => go(by);
+  box.append(m, out, p); return box;
+}
+function procBox(p, field, trField, title) {
+  const c = el("div", "card2"); c.appendChild(el("h4", null, title));
+  if (!p || !(p.choices || []).length) { c.appendChild(el("span", "hint", T.none)); return c; }
+  c.appendChild(select(p.choices, p.selected, v => send("pick", field + "|" + v)));
+  if ((p.transitions || []).length) {
+    c.appendChild(el("h4", null, T.transition));
+    c.appendChild(select(p.transitions, p.transition, v => send("pick", trField + "|" + v)));
+  }
+  if ((p.why || []).length) { const ul = el("ul"); for (const w of p.why) ul.appendChild(el("li", null, w)); c.appendChild(ul); }
+  if ((p.others || []).length) {
+    const det = el("details"); det.appendChild(el("summary", null, T.others));
+    const ul = el("ul"); for (const w of p.others) ul.appendChild(el("li", null, w)); det.appendChild(ul); c.appendChild(det);
+  }
+  if ((p.legs || []).length) {
+    const det = el("details"); det.appendChild(el("summary", null, T.legs + " (" + p.legs.length + ")"));
+    const tb = el("table");
+    for (const l of p.legs) { const tr = el("tr"); tr.append(el("td", null, l.fix), el("td", null, l.description), el("td", null, l.altitude), el("td", null, l.speed)); tb.appendChild(tr); }
+    det.appendChild(tb); c.appendChild(det);
+  }
+  return c;
+}
+
+// Pushback: el automático o el planificador manual. Como en LUAW: el avión del final se arrastra con un dedo y se gira con
+// el punto de la nariz; el PC calcula la línea (la misma de su planificador) y la devuelve. Mientras se arrastra, aquí se
+// dibuja al tiro donde está el dedo.
+let push = null, pushKey = "", pushMin = false, pushWasOpen = false, pushDone = false, pushPrevDone = false;
+let pushDrag = null, pushGhost = null, pushSentAt = 0, pushGhostUntil = 0;
+const PUSH_SEND_MS = 120, PUSH_HANDLE_PX = 26;
+function onPush(d) {
+  push = d;
+  const open = !!(d && d.open);
+  if (open && !pushWasOpen) pushFocus();
+  pushWasOpen = open;
+  // Terminado: queda el aviso aquí (con bep) aunque el PC cierre su ventana sola.
+  const nowDone = !!(d && d.done);
+  if (nowDone && !pushPrevDone) {
+    pushDone = true; pushMin = false; beep(2);
+    $("toast").textContent = ""; $("toast").append(icon("check"), " " + T.pushDone); $("toast").classList.add("show");
+  }
+  pushPrevDone = nowDone;
+  if (!pushDrag && performance.now() > pushGhostUntil) pushGhost = null;
+  const k = JSON.stringify(d) + pushDone; if (k === pushKey) return; pushKey = k; renderPush();
+}
+// Dónde está el avión del final: lo que se arrastra o el final de la línea del PC.
+function pushEnd() {
+  if (pushGhost && (pushDrag || performance.now() < pushGhostUntil)) return pushGhost;
+  if (!push || !push.open || !push.path || !push.path.length) return null;
+  const e = push.path[push.path.length - 1];
+  return { lat: e.latDeg, lon: e.lonDeg, hdg: push.hdg || 0 };
+}
+function pushEditable() { return push && push.open && push.canEdit && !push.pushing && !push.done; }
+// Media longitud del avión en px (como lo dibuja aircraft) y el punto de girar, delante de la nariz.
+function pushHalfPx() { const me = (data && data.me) || {}; const kind = me.sh >= 0 && me.sh < 6 ? me.sh : 3; return Math.max((me.span > 0 ? me.span : DEFAULT_SPAN[kind]) * pxm(), MIN_ICON_PX) / 2; }
+function pushHandle(x, y, hdg) { const r = pushHalfPx() + 22, h = hdg * Math.PI / 180; return [x + Math.sin(h) * r, y - Math.cos(h) * r]; }
+function drawPushEnd() {
+  const e = pushEditable() ? pushEnd() : null; if (!e) return;
+  const [x, y] = toXY(e.lat, e.lon), me = (data && data.me) || {};
+  const color = push.level === "bad" ? C.holdBar : push.level === "warn" ? C.holding : C.me;
+  ctx.globalAlpha = 0.85; aircraft(x, y, { sh: me.sh, span: me.span, hdg: e.hdg }, color); ctx.globalAlpha = 1;
+  const [hx, hy] = pushHandle(x, y, e.hdg);
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(hx, hy); ctx.stroke();
+  ctx.fillStyle = C.bg; ctx.beginPath(); ctx.arc(hx, hy, 12, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+  // Flecha circular dibujada (la EFB no trae ese símbolo).
+  ctx.beginPath(); ctx.arc(hx, hy, 5.5, -0.4, 1.5 * Math.PI); ctx.stroke();
+  ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(hx, hy - 9); ctx.lineTo(hx + 5, hy - 5.5); ctx.lineTo(hx, hy - 2); ctx.closePath(); ctx.fill();
+}
+// Un dedo sobre el punto de girar o sobre el avión del final: se agarra (si no, el dedo mueve el mapa).
+function pushGrab(x, y) {
+  const e = pushEditable() ? pushEnd() : null; if (!e || !center) return false;
+  const [ex, ey] = toXY(e.lat, e.lon), [hx, hy] = pushHandle(ex, ey, e.hdg);
+  if (Math.hypot(hx - x, hy - y) <= PUSH_HANDLE_PX) pushDrag = { rot: true };
+  else if (Math.hypot(ex - x, ey - y) <= Math.max(30, pushHalfPx())) pushDrag = { rot: false, dx: ex - x, dy: ey - y };
+  else return false;
+  pushGhost = Object.assign({}, e); setFollow(false); return true;
+}
+function pushMove(x, y) {
+  const g = pushGhost; if (!g) return;
+  if (pushDrag.rot) { const [ex, ey] = toXY(g.lat, g.lon); g.hdg = (Math.atan2(x - ex, ey - y) * 180 / Math.PI + 360) % 360; }
+  else { const p = fromXY(x + pushDrag.dx, y + pushDrag.dy); g.lat = p.lat; g.lon = p.lon; }
+  if (performance.now() - pushSentAt >= PUSH_SEND_MS) pushSend();
+}
+function pushSend() {
+  const g = pushGhost; if (!g) return;
+  pushSentAt = performance.now();
+  send("push", "to=" + g.lat.toFixed(6) + "," + g.lon.toFixed(6) + "," + g.hdg.toFixed(1));
+}
+// Al soltar: se manda la última posición y el fantasma queda un momento, hasta que llega la línea nueva del PC.
+function pushDrop() { if (!pushDrag) return; pushDrag = null; pushSend(); pushGhostUntil = performance.now() + 400; }
+function pushRotate(deg) { const e = pushEnd(); if (!e) return; pushGhost = { lat: e.lat, lon: e.lon, hdg: (e.hdg + deg + 360) % 360 }; pushSend(); pushGhostUntil = performance.now() + 400; }
+// Al abrir el planificador: el mapa sobre el avión, cerca (unos 250 m de ancho) y un poco arriba del panel.
+function pushFocus() {
+  const me = data && data.me; if (!me || !W) return;
+  setFollow(false); pxPerNm = Math.max(1.2, Math.min(3000, W / (250 / 1852)));
+  const from = push && push.path && push.path.length ? push.path[0] : { latDeg: me.lat, lonDeg: me.lon };
+  center = { lat: from.latDeg, lon: from.lonDeg }; pan(0, -H * (EFB ? 0.27 : 0.18));
+}
+function renderPush() {
+  const box = $("push"); box.textContent = "";
+  const show = !!push || pushDone;
+  $("radarView").classList.toggle("pushing", show);
+  box.classList.toggle("show", show);
+  if (!show) return;
+  const head = el("div", "ph"); const ht = el("span"); ht.append(icon("tug"), " " + T.pushTitle); head.appendChild(ht);
+  const mn = el("button"); mn.appendChild(icon(pushMin ? "up" : "down")); mn.onclick = () => { pushMin = !pushMin; renderPush(); }; head.appendChild(mn);
+  box.appendChild(head);
+  if (pushMin) return;
+  const p = push || {};
+  const close = () => chip(T.closePlanner, null, "", () => { pushDone = false; send("push", "close"); $("toast").classList.remove("show"); renderPush(); });
+  if (pushDone) {
+    const ok = el("div", "done"); ok.append(icon("check"), " " + T.pushDone); box.appendChild(ok);
+    if (p.crew) box.appendChild(el("div", "pres", p.crew));
+    const row = el("div", "chips"); row.appendChild(close()); box.appendChild(row);
+    return;
+  }
+  if (!p.open || p.done) {
+    const row = el("div", "chips");
+    if (p.auto && !p.done) row.appendChild(chip(T.pushAuto + ": " + p.auto, null, "act", () => send("push", "start")));
+    if (p.can) row.appendChild(chip(T.pushPlan, null, "", () => send("push", "open")));
+    box.appendChild(row); return;
+  }
+  if (p.pushing) {
+    if (p.crew) box.appendChild(el("div", "pres", p.crew));
+    const bar = el("div", "bar"), i = el("i"); i.style.width = Math.round((p.progress || 0) * 100) + "%"; bar.appendChild(i); box.appendChild(bar);
+    const row = el("div", "chips"); row.appendChild(chip(T.stop, null, "act", () => send("push", "stop"))); box.appendChild(row);
+    return;
+  }
+  box.appendChild(el("div", "hint", T.dragHint));
+  box.appendChild(el("div", "pres", p.length + " · " + T.heading + " " + p.heading + " (" + p.cardinal + ")"));
+  if (p.status) box.appendChild(el("div", "pres " + p.level, p.status));
+  const turn = el("div", "chips");
+  turn.appendChild(chip("5°", null, "", () => pushRotate(-5), "left"));
+  turn.appendChild(chip("5°", null, "", () => pushRotate(5), "right"));
+  turn.appendChild(chip(T.reset, null, "", () => send("push", "reset")));
+  box.appendChild(turn);
+  const row = el("div", "chips");
+  const go = chip(T.start, null, "act", () => send("push", "start")); go.disabled = !p.canStart; row.appendChild(go);
+  row.appendChild(close());
+  box.appendChild(row);
+}
+
+// Ajustes rápidos: los mismos controles de Configuración del PC (los de instalar, rutas, teclas e idioma quedan allá).
+let cfgKey = "";
+function onCfg(d) {
+  const k = JSON.stringify(d); if (k === cfgKey) return; cfgKey = k;
+  const box = $("cfgList"); box.textContent = ""; let g = null;
+  for (const s of d || []) {
+    if (s.group !== g) { g = s.group; box.appendChild(el("h4", null, g)); }
+    const row = el(EFB && s.kind !== "bool" ? "div" : "label", "set"), name = el("span", null, s.label);
+    if (s.kind === "bool") {
+      const c = el("input"); c.type = "checkbox"; c.checked = s.value === "1";
+      c.onchange = () => send("set", s.key + "|" + (c.checked ? "1" : "0"));
+      row.classList.add("bool"); row.append(c, name);
+    } else if (s.kind === "choice") {
+      row.append(name, select(s.options || [], s.value, v => send("set", s.key + "|" + v)));
+    } else if (EFB) {
+      row.append(name, stepper(s, v => send("set", s.key + "|" + v)));
+    } else {
+      const r = el("input"); r.type = "range"; r.min = s.min; r.max = s.max; r.step = s.step; r.value = s.value;
+      const v = el("b", null, s.value); r.oninput = () => { v.textContent = r.value; }; r.onchange = () => send("set", s.key + "|" + r.value);
+      name.append(" ", v); row.append(name, r);
+    }
+    box.appendChild(row);
+  }
+}
+
+// ---------- Dentro de la EFB: el marco de la app (tools/SimATC.EfbApp) y arrastrar para desplazar ----------
+if (EFB) {
+  const host = m => { if (parent !== window) parent.postMessage(m, "*"); };
+  // Al entrar a un campo, la app le pide al simulador las teclas; si no, las recibe el avión.
+  $("closeWin").onclick = () => host({ luaw: "close" });
+  document.addEventListener("focusin", e => { if (e.target.tagName === "INPUT" && e.target.type !== "checkbox") host({ luaw: "focus" }); });
+  document.addEventListener("focusout", e => { if (e.target.tagName === "INPUT" && e.target.type !== "checkbox") host({ luaw: "blur" }); });
+  window.addEventListener("message", e => {
+    if (e.source !== parent || !e.data) return;
+    if (e.data.luaw === "text") $("text").value = e.data.value;
+    else if (e.data.luaw === "blurred") $("text").blur();
+    else if (e.data.luaw === "pause") paused = true;
+    else if (e.data.luaw === "resume") { paused = false; resize(); }
+  });
+  let list = null, y0 = 0, top0 = 0, dragged = false;
+  document.addEventListener("mousedown", e => { dragged = false; list = e.target.closest ? e.target.closest("#lines, #sayScroll, .sbody, .nbox") : null; if (list) { y0 = e.clientY; top0 = list.scrollTop; } }, true);
+  document.addEventListener("mousemove", e => { if (!list) return; const d = e.clientY - y0; if (Math.abs(d) > 10) dragged = true; if (dragged) list.scrollTop = top0 - d; }, true);
+  document.addEventListener("mouseup", () => { list = null; }, true);
+  document.addEventListener("click", e => { if (dragged) { dragged = false; e.stopPropagation(); e.preventDefault(); } }, true);
+  host({ luaw: "hello", from: "luaw" });
+}
+
+resize(); requestAnimationFrame(frame); connect(); if (key) loadMap();
+</script>
+</body>
+</html>

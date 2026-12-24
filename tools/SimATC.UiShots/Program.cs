@@ -153,6 +153,10 @@ window.Height = 2300;
 vm.Panel = "settings";
 Pump(900);
 Shot("11-configuracion-completa");
+// Segunda pantalla (ADR-220): el QR sin abrir el servidor (no pide permiso al firewall).
+vm.PreviewRemote("http://192.168.1.20:47111/?k=DEMO234567");
+Pump(300);
+Shot("24-segunda-pantalla");
 window.Height = height;
 vm.Panel = "radar";
 vm.Comms.MicListening = true;
@@ -284,6 +288,17 @@ compact.Show();
 Pump(900);
 WindowShot(compact, "17-panel-compacto");
 compact.Close();
+// Tráfico ya iniciado (ADR-225): el botón "Parar tráfico" y su confirmación.
+vm.Panel = "radar";
+typeof(MainWindowViewModel).GetField("_trafficStarted", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(vm, true);
+vm.TrafficLoading = false;
+typeof(MainWindowViewModel).GetMethod("OnPropertyChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, [typeof(string)])!.Invoke(vm, [nameof(vm.ShowStopTraffic)]);
+typeof(MainWindowViewModel).GetMethod("OnPropertyChanged", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, [typeof(string)])!.Invoke(vm, [nameof(vm.ShowStartTraffic)]);
+Pump(500);
+Shot("24-parar-trafico");
+vm.StopTrafficCommand.Execute(null);
+Pump(500);
+Shot("25-parar-trafico-confirmar");
 Console.WriteLine($"Listo: {outDir}");
 Environment.Exit(0);
 

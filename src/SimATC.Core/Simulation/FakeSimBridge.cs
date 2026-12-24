@@ -171,9 +171,14 @@ public sealed class FakeSimBridge : ISimBridge
     /// </summary>
     public double GroundElevationFt { get; set; }
 
+    /// <summary>AGL (ft) de los estacionados a los que nadie les escribió la pose todavía (tests de ADR-232).</summary>
+    public Dictionary<uint, double> ParkedAglFt { get; } = [];
+
     /// <summary>Responde al instante con la última pose (en tierra, AGL 0).</summary>
     public void RequestAltitude(uint objectId)
     {
+        if (!Poses.ContainsKey(objectId) && ParkedAglFt.TryGetValue(objectId, out var agl))
+            ObjectAltitude?.Invoke(objectId, GroundElevationFt + agl, agl);
         if (Poses.TryGetValue(objectId, out var p))
             ObjectAltitude?.Invoke(objectId, p.AltitudeFt, p.OnGround ? 0 : Math.Max(0, p.AltitudeFt - GroundElevationFt));
     }

@@ -103,4 +103,112 @@ public class ActiveRunwayTests
         s.Update(90, 20, 0);
         Assert.DoesNotContain("09", s.Current!.Ends);
     }
+
+    // TEST DATA: dos pistas largas paralelas (07/25) y otra (18/36) donde el escenario solo permite despegar por la 18.
+    private static AirportData ParallelsAndADepartureRunway()
+    {
+        var a = Scel.Value;
+        var south = SimATC.Core.Geo.GeoMath.Destination(a.Reference, 180, 1000);
+        var west = SimATC.Core.Geo.GeoMath.Destination(a.Reference, 270, 3500);
+        return a with
+        {
+            Approaches = [],
+            Runways =
+            [
+                Rwy(a.Runways[0], west, 180, 4000, (18, RunwayDesignator.None), (36, RunwayDesignator.None), true),
+                Rwy(a.Runways[0], a.Reference, 70, 3900, (7, RunwayDesignator.Left), (25, RunwayDesignator.Right), false),
+                Rwy(a.Runways[0], south, 70, 3900, (7, RunwayDesignator.Right), (25, RunwayDesignator.Left), false),
+            ],
+        };
+    }
+
+    private static Runway Rwy(Runway like, SimATC.Core.Geo.GeoPoint start, double heading, double lengthM, (int N, RunwayDesignator D) p,
+        (int N, RunwayDesignator D) s, bool departuresOnly) => like with
+    {
+        LengthM = lengthM,
+        HeadingTrueDeg = heading,
+        Center = SimATC.Core.Geo.GeoMath.Destination(start, heading, lengthM / 2),
+        Primary = new RunwayEnd(p.N, p.D, start, heading) { LandingAllowed = !departuresOnly },
+        Secondary = new RunwayEnd(s.N, s.D, SimATC.Core.Geo.GeoMath.Destination(start, heading, lengthM), (heading + 180) % 360)
+            { LandingAllowed = !departuresOnly, TakeoffAllowed = !departuresOnly },
+    };
+
+    /// <summary>
+    /// Reporte de un usuario, 2026-12-15 (EDDF, 200° 6 kt): eligió la 18, que solo sirve para despegar, y quedó una sola pista para
+    /// 140 operaciones por hora. Las llegadas van por las paralelas y la 18 se suma para las salidas (ADR-237).
+    /// </summary>
+    [Theory]
+    [InlineData(200, 6, "25L/25R")]
+    [InlineData(180, 25, "25L/25R")]
+    [InlineData(60, 8, "07L/07R")]
+    [InlineData(0, 0, "07L/07R")]
+    public void A_departures_only_runway_is_never_the_one_in_use_but_joins_the_plan(double windFrom, double kt, string expected)
+    {
+        var a = ParallelsAndADepartureRunway();
+        var s = new ActiveRunwaySelector(a);
+        s.Update(windFrom, kt, 0);
+        Assert.Equal(expected, s.Current!.Label);
+        if (kt >= 20)
+            return;
+        var plan = RunwayPlanner.Plan(a, SimATC.Core.Taxi.TaxiGraph.Build(a), s.Current.Ends, windFrom, kt, arrivalsPerHour: 70, departuresPerHour: 70);
+        Assert.DoesNotContain("18", plan.Arrival);
+        Assert.True(plan.Departure.Contains("18"), plan.Reason);
+        Assert.DoesNotContain("36", plan.Departure);
+    }
+
+    /// <summary>Con viento flojo gana el sentido con paralelas; con viento fuerte, el de más viento de frente (ADR-237).</summary>
+    [Theory]
+    [InlineData(170, 6, "25L/25R")]
+    [InlineData(170, 20, "18")]
+    public void Light_wind_prefers_parallels_over_a_single_runway(double windFrom, double kt, string expected)
+    {
+        var a = ParallelsAndADepartureRunway();
+        var r = a.Runways[0];
+        a = a with { Runways = [r with { Primary = r.Primary with { LandingAllowed = true }, Secondary = r.Secondary with { LandingAllowed = true, TakeoffAllowed = true } }, a.Runways[1], a.Runways[2]] };
+        var s = new ActiveRunwaySelector(a);
+        s.Update(windFrom, kt, 0);
+        Assert.Equal(expected, s.Current!.Label);
+    }
+
+    /// <summary>Una sola pista donde solo se aterriza por un lado: con viento de cola fuerte se usa el otro (ADR-237).</summary>
+    [Theory]
+    [InlineData(0, 14, "36")]
+    [InlineData(0, 4, "18")]
+    public void A_one_way_landing_runway_is_not_used_with_a_strong_tailwind(double windFrom, double kt, string expected)
+    {
+        var a = ParallelsAndADepartureRunway();
+        var r = a.Runways[0];
+        a = a with { Runways = [r with { Primary = r.Primary with { LandingAllowed = true }, Secondary = r.Secondary with { TakeoffAllowed = true } }] };
+        var s = new ActiveRunwaySelector(a);
+        s.Update(windFrom, kt, 0);
+        Assert.Equal(expected, s.Current!.Label);
+    }
+
+    /// <summary>
+    /// Llegadas por las 35 y salidas por una pista cruzada al norte: las salidas ruedan de frente a las llegadas que vuelven, así
+    /// que las dos calles paralelas se reparten, una por sentido (ADR-237, EDDF: todos usaban la N).
+    /// </summary>
+    [Fact]
+    public void Parallel_taxiways_are_split_when_departures_go_to_a_crossing_runway_ahead()
+    {
+        var a = Scel.Value;
+        // TEST DATA: pista ficticia de salidas, 4 km al norte del aeropuerto y hacia el este.
+        var north = SimATC.Core.Geo.GeoMath.Destination(a.Reference, 357, 4000);
+        a = a with { Runways = [.. a.Runways, Rwy(a.Runways[0], north, 87, 3000, (9, RunwayDesignator.None), (27, RunwayDesignator.None), true)] };
+        var g = SimATC.Core.Taxi.TaxiGraph.Build(a);
+        var fake = a.Runways.Count - 1;
+        var arrival = Enumerable.Range(0, fake).First(i => a.Runways[i].Primary.Ident.EndsWith('L') || a.Runways[i].Secondary.Ident.EndsWith('L'));
+        (int, bool) landing = (arrival, a.Runways[arrival].Primary.Ident.StartsWith("35", StringComparison.Ordinal));
+        g.SetFlows([(fake, true)]);
+        var without = g.FlowEdgeCount;
+        g.SetFlows([(fake, true)], [landing]);
+        Assert.True(g.FlowEdgeCount > without, $"{without} → {g.FlowEdgeCount}");
+        var headings = g.FlowArrows().Select(x => x.HeadingDeg).ToList();
+        Assert.Contains(headings, h => Math.Abs(SimATC.Core.Geo.GeoMath.AngleDiffDeg(h, 357)) < 10);
+        Assert.Contains(headings, h => Math.Abs(SimATC.Core.Geo.GeoMath.AngleDiffDeg(h, 177)) < 10);
+        // Hacia el otro lado (salidas en el mismo sentido en que vuelven las llegadas) no se reparten.
+        (int, bool) opposite = (landing.Item1, !landing.Item2);
+        g.SetFlows([(fake, true)], [opposite]);
+        Assert.Equal(without, g.FlowEdgeCount);
+    }
 }

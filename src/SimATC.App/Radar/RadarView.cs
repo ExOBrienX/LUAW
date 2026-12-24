@@ -292,6 +292,12 @@ public sealed partial class RadarView : Control
     /// <summary>Escala (px/m) desde la que se escriben las etiquetas del tráfico.</summary>
     private const double TrafficLabelMinScale = 0.6;
 
+    /// <summary>
+    /// Escala (px/m) desde la que se escriben las etiquetas del tráfico en vuelo: 6 px por milla, como la segunda pantalla.
+    /// En el aire van separados por millas y no se enciman; con el umbral de tierra había que acercarse mucho para leerlas.
+    /// </summary>
+    private const double AirborneLabelMinScale = 6.0 / 1852;
+
     /// <summary>Escala desde la que se dibujan los puestos con su nombre (px/m).</summary>
     private const double StandLabelMinScale = 0.7;
 
@@ -773,7 +779,7 @@ public sealed partial class RadarView : Control
                     ctx.DrawGeometry(brush, null, Arrow(p, t.HeadingTrueDeg, 0.7));
                 if (selected)
                     ctx.DrawEllipse(null, SelectedPen, p, 12, 12);
-                if (_scale >= TrafficLabelMinScale || selected)
+                if (selected || _scale >= (t.Airborne ? AirborneLabelMinScale : TrafficLabelMinScale))
                     ctx.DrawText(Text(t.Label, brush), new Point(p.X + 9, p.Y - 7));
             }
         }
@@ -869,6 +875,17 @@ public sealed partial class RadarView : Control
         }
         if (_rounded.TryGetValue(line, out var cached))
             return cached;
+        var result = Round(line, Procedures);
+        _rounded[line] = result;
+        return result;
+    }
+
+    /// <summary>
+    /// Los tramos redondeados de un procedimiento (también los usa la segunda pantalla, ADR-220). <paramref name="all"/> son
+    /// los demás procedimientos dibujados, para unir sin quiebre con el anterior.
+    /// </summary>
+    public static List<List<GeoPoint>> Round(ProcedureLine line, IReadOnlyList<ProcedureLine>? all)
+    {
         var section = line.Kind switch
         {
             ProcedureKind.Star => Core.Flight.PathSection.Star,
@@ -884,17 +901,16 @@ public sealed partial class RadarView : Control
                 result.Add([.. seg.Points]);
                 continue;
             }
-            var lead = s == 0 ? LeadInFor(line, seg.Points[0]) : null;
+            var lead = s == 0 ? LeadInFor(line, seg.Points[0], all) : null;
             result.Add(Core.Flight.FlightPlanner.RoundForDrawing(seg.Points, section, lead));
         }
-        _rounded[line] = result;
         return result;
     }
 
     /// <summary>El punto anterior a <paramref name="start"/> en otro procedimiento que termina ahí (a menos de 200 m), o null.</summary>
-    private GeoPoint? LeadInFor(ProcedureLine line, GeoPoint start)
+    private static GeoPoint? LeadInFor(ProcedureLine line, GeoPoint start, IReadOnlyList<ProcedureLine>? all)
     {
-        if (Procedures is not { } all)
+        if (all is null)
             return null;
         foreach (var other in all)
         {

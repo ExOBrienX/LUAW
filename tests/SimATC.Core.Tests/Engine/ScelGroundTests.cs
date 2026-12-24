@@ -50,6 +50,20 @@ public class ScelGroundTests
             return agent;
         }
 
+        /// <summary>Una llegada que acaba de librar <paramref name="runway"/> y rueda a su puesto.</summary>
+        public DepartureAgent AddArrival(string name, int number, string runway, double wingspanM = 60)
+        {
+            var a = Scel.Value;
+            var stand = a.Parkings.ToList().FindIndex(p => p.Name.ToString() == name && p.Number == number);
+            var l = SimATC.Core.Flight.FlightPlanner.LandingFor(a, Graph, runway, PerformanceCategory.HeavyJet)!;
+            var exit = Graph.RunwayEntries[l.ExitEntry];
+            var agent = DepartureAgent.PlanArrival((uint)(1000 + Agents.Count), $"T{Agents.Count + 1:00}", a, Graph, exit, stand, l.ExitPoint,
+                l.HeadingDeg, l.ExitSpeedKt, AircraftPerformance.HeavyJet, 2, wingspanM: wingspanM, wake: WakeCategory.Heavy)!;
+            Agents.Add(agent);
+            Engine.Add(agent);
+            return agent;
+        }
+
         /// <summary>Avanza en cuadros de 1/30 s; <paramref name="each"/> corre en cada cuadro.</summary>
         public void Run(double seconds, Action? each = null, Func<bool>? until = null)
         {
@@ -178,7 +192,7 @@ public class ScelGroundTests
 
         Assert.NotNull(heavyLiftoff);
         Assert.NotNull(mediumRoll);
-        Assert.True(mediumRoll - heavyLiftoff >= TowerControl.WakeDelayS - 0.2, $"solo {mediumRoll - heavyLiftoff:F0} s");
+        Assert.True(mediumRoll - heavyLiftoff >= TowerControl.DepartureWakeS(SimATC.Core.Fleet.WakeCategory.Heavy, SimATC.Core.Fleet.WakeCategory.Medium) - 0.2, $"solo {mediumRoll - heavyLiftoff:F0} s");
         Assert.True(sawWake);
     }
 
@@ -572,6 +586,55 @@ public class ScelGroundTests
         var stuck = h.Agents.Where(a => a.Phase is not (DeparturePhase.Climb or DeparturePhase.Departed))
             .Select(a => $"{a.Callsign} {a.Phase} {a.Hold}").ToList();
         Assert.True(stuck.Count == 0, $"atascados: {string.Join("; ", stuck)}");
+    }
+
+    // Prueba de Marco (2026-12-08): salidas de C3 y C1 a 17R suben por P y doblan en R; una llegada de 17R a E4 baja por P
+    // y otra va a D3. LAN570 y ABB552 quedaron de frente en P, LAN708 (detrás de LAN570) con el cruce P/R reservado y
+    // ETH3505 esperando a ABB552: Ground "desviaba" a LAN570 por la misma ruta cada 7 s y nadie cedía.
+    [Theory]
+    [MemberData(nameof(ScelPCases))]
+    public void Departures_up_P_and_arrivals_down_P_do_not_lock(double depGapS, double arrS, double arr2S, bool radio)
+    {
+        var h = new Harness();
+        // Como en LUAW: sentidos de circulación para las salidas por 17R y la radio de los IA.
+        var graph = TaxiGraph.Build(Scel.Value);
+        var (ri, primary) = RunwayEnd("17R");
+        graph.SetFlow(ri, primary);
+        h.Graph = graph;
+        if (radio)
+            h.Engine.Radio.Frequencies = ScelRadio;
+        var events = new List<(double At, Action Add)>
+        {
+            (0, () => h.Add("GateC", 3, "17R", AircraftPerformance.HeavyJet, WakeCategory.Heavy, 60, startAheadM: 6, noseGearM: 25)),
+            (depGapS, () => h.Add("GateC", 1, "17R", AircraftPerformance.HeavyJet, WakeCategory.Heavy, 60, startAheadM: 6, noseGearM: 25)),
+            (arrS, () => h.AddArrival("GateE", 4, "17R")),
+            (arr2S, () => h.AddArrival("GateD", 3, "17R")),
+        };
+        foreach (var (at, add) in events.OrderBy(e => e.At))
+        {
+            h.Run(at - h.Time);
+            add();
+        }
+
+        bool Done(DepartureAgent a) => a.Phase is DeparturePhase.Climb or DeparturePhase.Departed or DeparturePhase.AtStand;
+        h.Run(3600, until: () => h.Agents.All(Done));
+
+        var stuck = h.Agents.Where(a => !Done(a)).Select(a => $"{a.Callsign} {a.Phase} {a.Hold}->{a.HoldFor} rr{a.Reroutes}").ToList();
+        Assert.True(stuck.Count == 0, $"atascados: {string.Join("; ", stuck)} | {string.Join(" / ", h.Logs.Where(l => l.Contains("loqueo")).Distinct().Take(6))}");
+    }
+
+    public static TheoryData<double, double, double, bool> ScelPCases()
+    {
+        var d = new TheoryData<double, double, double, bool>();
+        // Los tiempos del log de Marco: LAN708 a los 210 s de LAN570, ABB552 libra la 17R a los 211 s y ETH3505 a los 664 s.
+        foreach (var gap in new[] { 150.0, 210 })
+            foreach (var arr in new[] { 211.0, 270 })
+                foreach (var arr2 in new[] { 600.0, 664 })
+                {
+                    d.Add(gap, arr, arr2, false);
+                    d.Add(gap, arr, arr2, true);
+                }
+        return d;
     }
 
     // TESTING.md §2: dos aviones enfrentados en una calle se resuelven. Gate 16 → 17L va al este por G y Gate 22 → 35L

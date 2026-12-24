@@ -101,6 +101,7 @@ public sealed partial class MainWindowViewModel
         Notice = new NoticeDialog(Tr.T("¿Por qué pista sales?"), text, Tr.F("Usar la de LUAW ({0})", rec.Runway), UseAtcDeparture,
             Tr.F("Mantener la de mi plan ({0})", planned))
         {
+            Remote = true,
             OnSecondary = () => Log(Tr.F("Salida: mantienes la del plan ({0}).", planned)),
         };
     }

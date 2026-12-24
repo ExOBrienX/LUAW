@@ -27,7 +27,14 @@ public sealed partial class MainWindowViewModel
     /// <summary>El botón "Iniciar tráfico": hasta que el piloto lo presiona en esta sesión, y nada cargándose.</summary>
     public bool ShowStartTraffic => !TrafficLoading && !_trafficStarted;
 
-    partial void OnTrafficLoadingChanged(bool value) => OnPropertyChanged(nameof(ShowStartTraffic));
+    /// <summary>El botón "Parar tráfico" (ADR-225): con el tráfico ya iniciado y nada cargándose.</summary>
+    public bool ShowStopTraffic => !TrafficLoading && _trafficStarted;
+
+    partial void OnTrafficLoadingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowStartTraffic));
+        OnPropertyChanged(nameof(ShowStopTraffic));
+    }
 
     /// <summary>Una etapa de la carga del tráfico (0-100 %); al 100 % la barra se oculta.</summary>
     private void Stage(string text, double percent)
@@ -201,6 +208,7 @@ public sealed partial class MainWindowViewModel
         _trafficStarted = true;
         AutoTraffic = true;
         OnPropertyChanged(nameof(ShowStartTraffic));
+        OnPropertyChanged(nameof(ShowStopTraffic));
         OpenLoadingModal(Tr.T("Iniciando el tráfico"));
         try
         {
@@ -218,5 +226,26 @@ public sealed partial class MainWindowViewModel
         {
             FinishLoadingModal(Tr.F("No se pudo iniciar el tráfico: {0}", ex.Message));
         }
+    }
+
+    /// <summary>"Parar tráfico" (ADR-225): pide confirmación antes de detener el tráfico y borrar los aviones.</summary>
+    [RelayCommand]
+    private void StopTraffic() => AskStopTraffic();
+
+    /// <summary>
+    /// Detiene el director (sin nuevas salidas, llegadas ni vuelos), borra del simulador todos los aviones de LUAW y vuelve
+    /// a mostrar "Iniciar tráfico", sin cerrar LUAW. El tráfico automático queda como estaba en los ajustes.
+    /// </summary>
+    private void StopTrafficCore()
+    {
+        _directorCts?.Cancel();
+        _directorCts?.Dispose();
+        _directorCts = null;
+        _trafficStarted = false;
+        ClearTrafficCore();
+        OnPropertyChanged(nameof(ShowStartTraffic));
+        OnPropertyChanged(nameof(ShowStopTraffic));
+        TrafficStatus = Tr.T("Tráfico detenido: presiona «Iniciar tráfico» cuando estés listo.");
+        Log(Tr.T("Tráfico detenido por el piloto."));
     }
 }

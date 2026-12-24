@@ -181,4 +181,22 @@ public class RunwayPlannerTests
         Assert.Single(plan.Arrival);
         Assert.Single(plan.Departure);
     }
+
+    /// <summary>
+    /// Reporte de un usuario, 2026-12-15 (EDDF, 200° 6 kt, 0.9.8): todo por la 18. Con la demanda alta, dos pistas de llegadas y las
+    /// salidas por la 25C, sin rodar de frente a las llegadas por toda la calle N (ADR-237, ADR-239); como en la realidad.
+    /// </summary>
+    [Theory]
+    [InlineData(200, 40, 36, "25L,25R", "25C")]
+    [InlineData(200, 50, 50, "25L,25R", "25C")]
+    public void Frankfurt_lands_on_the_outer_25s_and_departs_from_the_centre(double windFrom, double arrivals, double departures, string arr, string dep)
+    {
+        var eddf = SimAirports.Load("EDDF.json");
+        var graph = TaxiGraph.Build(eddf);
+        var selector = new ActiveRunwaySelector(eddf);
+        selector.Update(windFrom, 6, 0);
+        Assert.Equal(["25C", "25L", "25R"], selector.Current!.Ends);
+        var plan = RunwayPlanner.Plan(eddf, graph, selector.Current.Ends, windFrom, 6, arrivalsPerHour: arrivals, departuresPerHour: departures);
+        Assert.True(string.Join(",", plan.Arrival) == arr && plan.Departure.Contains(dep), plan.Reason);
+    }
 }

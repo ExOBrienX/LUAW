@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Botón y ventana de LUAW en la barra (ADR-235). Solo hay que recompilar el .spb si cambia este archivo. -->
+<SimBase.Document Type="InGamePanels" version="1,0">
+  <Filename>luaw-toolbar.spb</Filename>
+  <InGamePanels.InGamePanelDefinition id="PANEL_LUAW" Name="LUAW" url="html_ui/InGamePanels/LuawPanel/LuawPanel.html"
+    resizeDirections="Both" minWidth="24" minHeight="30" defaultWidth="42" defaultHeight="60" defaultTop="10" defaultLeft="4"
+    icon="ICON_TOOLBAR_LUAW" buttonVisible="true">
+  </InGamePanels.InGamePanelDefinition>
+</SimBase.Document>

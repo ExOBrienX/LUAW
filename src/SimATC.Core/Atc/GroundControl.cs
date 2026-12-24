@@ -49,6 +49,11 @@ public sealed class GroundControl(GroundCoordinator safety)
     /// </summary>
     private readonly Dictionary<uint, long> _gaveWayAt = [];
     private const long GiveWayRetryTicks = 600;
+    /// <summary>
+    /// Cuándo se le dio una ruta nueva a cada avión contra cada otro (tick). Si el bloqueo sigue antes de 60 s, la ruta nueva
+    /// no sirvió: se prueba con los demás del ciclo (prueba de Marco 2026-12-08, SCEL, y kmia-even s3: la misma ruta cada 7 s).
+    /// </summary>
+    private readonly Dictionary<(uint, uint), long> _reroutedAt = [];
     private long _tick;
 
     /// <summary>Un tick: autorizaciones de pushback y resolución de bloqueos confirmados.</summary>
@@ -116,15 +121,14 @@ public sealed class GroundControl(GroundCoordinator safety)
                 _safety.Report(Tr.F("{0}: bloqueo con {1}; Ground le indica ceder el paso.", v.Callsign, names));
                 return true;
             }
-            var other = agents.FirstOrDefault(o => o.ObjectId == v.HoldFor);
-            var oldMarks = v.Marks;
-            if (v.Hold is HoldKind.Traffic or HoldKind.Intersection && other is not null
-                && v.TryReroute(other.Position, GroundCoordinator.AheadOfAgent(other), (v.WingspanM + other.WingspanM) / 2 + GroundCoordinator.RerouteClearanceM))
-            {
-                _safety.RouteChanged(v, oldMarks);
-                _safety.Report(Tr.F("{0}: bloqueo de frente con {1}; Ground le da una ruta nueva vía {2}.", v.Callsign, other.Callsign, string.Join(", ", v.Taxiways)));
+            if (Reroute(v, agents, recentToo: false))
                 return true;
-            }
+        }
+        // Ninguno nuevo: otra ruta al que ya se desvió hace poco (en kmia-even s3 así se destrababa al final).
+        foreach (var v in order)
+        {
+            if (Reroute(v, agents, recentToo: true))
+                return true;
         }
         // Nadie pudo desviarse: ceder el paso otra vez, como antes (mejor que nada).
         foreach (var v in order)
@@ -147,6 +151,26 @@ public sealed class GroundControl(GroundCoordinator safety)
             _safety.Report(Tr.F("Bloqueo entre {0}: ninguno puede ceder todavía.", string.Join(", ", cycle.Select(c => Tr.F("{0} ({1}, {2}, recorrido {3:0}/{4:0} m)", c.Callsign, c.Phase, c.Hold, c.TaxiProgress, c.HoldAt)))));
         }
         return false;
+    }
+
+    /// <summary>
+    /// Ruta nueva para <paramref name="v"/> que evite al que espera. Con <paramref name="recentToo"/> en false no se le da otra si
+    /// ya se desvió contra el mismo hace menos de 60 s y el bloqueo sigue: primero se prueba con los demás del ciclo.
+    /// </summary>
+    private bool Reroute(DepartureAgent v, IReadOnlyList<DepartureAgent> agents, bool recentToo)
+    {
+        var other = agents.FirstOrDefault(o => o.ObjectId == v.HoldFor);
+        if (other is null || v.Hold is not (HoldKind.Traffic or HoldKind.Intersection))
+            return false;
+        if (!recentToo && _reroutedAt.TryGetValue((v.ObjectId, other.ObjectId), out var rerouted) && _tick - rerouted < GiveWayRetryTicks)
+            return false;
+        var oldMarks = v.Marks;
+        if (!v.TryReroute(other.Position, GroundCoordinator.AheadOfAgent(other), (v.WingspanM + other.WingspanM) / 2 + GroundCoordinator.RerouteClearanceM))
+            return false;
+        _reroutedAt[(v.ObjectId, other.ObjectId)] = _tick;
+        _safety.RouteChanged(v, oldMarks);
+        _safety.Report(Tr.F("{0}: bloqueo de frente con {1}; Ground le da una ruta nueva vía {2}.", v.Callsign, other.Callsign, string.Join(", ", v.Taxiways)));
+        return true;
     }
 
     /// <summary>Posición del avión y lo que le queda de rodaje por delante (400 m, cada 20 m): lo que un desvío evita.</summary>

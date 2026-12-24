@@ -58,7 +58,11 @@ public enum PilotPhase
 }
 
 /// <summary>Una transmisión del ATC: quién, en qué frecuencia y qué dijo.</summary>
-public sealed record AtcTransmission(AtcStation Station, string Text);
+public sealed record AtcTransmission(AtcStation Station, string Text)
+{
+    /// <summary>Es un llamado por no colacionar (RF-33c): deja de tener sentido si el piloto colaciona antes de que se diga.</summary>
+    public bool IsRecall { get; init; }
+}
 
 /// <summary>Una sugerencia para el piloto (RF-30b): el texto escrito y su forma hablada (§8.2).</summary>
 public sealed record PilotSuggestion(string Text, string Spoken);
@@ -163,6 +167,20 @@ public sealed partial class PilotSession(DepartureContext ctx, Random? random = 
         if (_expected is not null && _recalls == 0)
             _instructionAtS = Math.Max(_instructionAtS, nowS);
     }
+
+    /// <summary>Después de que el piloto suelta el micrófono, tiempo (s) antes de llamarlo: su frase se está procesando.</summary>
+    public const double AfterTalkingS = 5;
+
+    private double _talkedAtS = double.NegativeInfinity;
+
+    /// <summary>El piloto está hablando (o su frase se está transcribiendo): el ATC no lo llama por no colacionar (ADR-240).</summary>
+    public void PilotTalking(double nowS) => _talkedAtS = nowS;
+
+    /// <summary>
+    /// Un llamado que esperaba en la cola de la frecuencia y ya no corresponde: el piloto colacionó mientras tanto (reporte de
+    /// LEAS: "¿cómo me recibe?" justo después de una colación correcta, ADR-240).
+    /// </summary>
+    public bool IsStale(AtcTransmission transmission) => transmission.IsRecall && (_expected is null || _recalls == 0);
 
     private readonly SquawkGenerator _squawks = new(random);
     private ExpectedReadback? _expected;
@@ -389,18 +407,18 @@ public sealed partial class PilotSession(DepartureContext ctx, Random? random = 
             return said;
         if (Phase >= PilotPhase.WithApproach && FlightProgress(nowS) is { Count: > 0 } flight)
             return flight;
-        if (_expected is null || _lastInstruction is not { } last)
+        if (_expected is null || _lastInstruction is not { } last || nowS - _talkedAtS < AfterTalkingS)
             return [];
         var waited = nowS - _instructionAtS;
         if (_recalls == 0 && waited >= RecallAfterS)
         {
             _recalls = 1;
-            return [Say(last.Station, "atc.call", [])];
+            return [Say(last.Station, "atc.call", []) with { IsRecall = true }];
         }
         if (_recalls == 1 && waited >= 2 * RecallAfterS)
         {
             _recalls = 2;
-            return [Say(last.Station, "atc.how_do_you_read", [])];
+            return [Say(last.Station, "atc.how_do_you_read", []) with { IsRecall = true }];
         }
         return [];
     }

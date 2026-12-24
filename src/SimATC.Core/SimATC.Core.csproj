@@ -6,4 +6,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="SimATC.Core.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Página de la segunda pantalla en el móvil (RF-44b, ADR-220). -->
+    <EmbeddedResource Include="Remote\remote.html" LogicalName="SimATC.Core.Remote.remote.html" />
+  </ItemGroup>
 </Project>

@@ -45,15 +45,17 @@ public readonly record struct WindComponents(double HeadwindKt, double Crosswind
 /// <item>Si hay una pista preferente (del archivo ATC del aeropuerto) y está dentro de los límites, se vuelve a ella,
 ///   pero solo después de <see cref="RunwaySelectionLimits.ReturnToPreferredAfterS"/> seguidos de viento favorable.</item>
 /// <item>Si no, la cabecera con más viento de frente entre las que cumplen el límite de cruzado; si ninguna lo cumple,
-///   la de más viento de frente.</item>
+///   la de más viento de frente. Con viento flojo (<see cref="LightWindKt"/>) gana antes el sentido con pistas paralelas.</item>
 /// </list>
+/// Una cabecera donde el simulador no permite aterrizar (Fráncfort 18, solo despegues) solo si todas las demás tienen el
+/// viento de cola (ADR-237).
 /// Todo con rumbos verdaderos (viento verdadero contra rumbo verdadero de la pista): no depende de la variación magnética.
 /// Las cabeceras paralelas con el mismo rumbo (17L y 17R) se usan juntas.
 /// </summary>
 public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<string>? preferred = null, RunwaySelectionLimits? limits = null)
 {
     private readonly RunwaySelectionLimits _limits = limits ?? RunwaySelectionLimits.Default;
-    private readonly List<(string Ident, double Heading)> _ends = Ends(airport);
+    private readonly List<(string Ident, double Heading, bool Lands)> _ends = Ends(airport);
     private double _preferredOkS;
     // La pista actual salió de una regla arbitraria (viento calmo sin preferente, o provisional "la principal"): la del plan
     // del piloto puede reemplazarla (ADR-127).
@@ -96,13 +98,13 @@ public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<stri
     {
         if (Current is not null || _ends.Count == 0)
             return false;
-        if (planned is { Length: > 0 } p && _ends.Any(e => string.Equals(e.Ident, p, StringComparison.OrdinalIgnoreCase)))
+        if (planned is { Length: > 0 } p && _ends.Any(e => e.Lands && string.Equals(e.Ident, p, StringComparison.OrdinalIgnoreCase)))
             Current = Group(_ends.First(e => string.Equals(e.Ident, p, StringComparison.OrdinalIgnoreCase)).Ident, Tr.T("provisional: la de tu plan, sin viento del aeropuerto todavía"));
         else if (preferred is { Count: > 0 } && _ends.Any(e => e.Ident == preferred[0]))
             Current = Group(preferred[0], Tr.T("provisional: la preferente, sin viento del aeropuerto todavía"));
         else
         {
-            Current = Group(_ends[0].Ident, Tr.T("provisional: la principal, sin viento del aeropuerto todavía"));
+            Current = Group(Main, Tr.T("provisional: la principal, sin viento del aeropuerto todavía"));
             _arbitrary = true;
         }
         return true;
@@ -122,7 +124,7 @@ public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<stri
 
         // Viento calmo, sin preferente y la actual era arbitraria (o no hay): la del plan del piloto, si es apta.
         var planned = calm && preferred is not { Count: > 0 } && Planned is { Length: > 0 } pl
-            ? _ends.FirstOrDefault(e => string.Equals(e.Ident, pl, StringComparison.OrdinalIgnoreCase)).Ident : null;
+            ? _ends.FirstOrDefault(e => e.Lands && string.Equals(e.Ident, pl, StringComparison.OrdinalIgnoreCase)).Ident : null;
         if (planned is not null && (Current is null || _arbitrary && !Current.Ends.Contains(planned)))
         {
             _arbitrary = false;
@@ -139,16 +141,27 @@ public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<stri
         if (calm)
         {
             _arbitrary |= Current is null;
-            return Current ?? Group(_ends[0].Ident, Tr.T("viento calmo"));
+            return Current ?? Group(Main, Tr.T("viento calmo"));
         }
 
         var best = _ends
-            .Select(e => (e.Ident, W: WindComponents.For(e.Heading, windFrom, windKt)))
-            .OrderByDescending(x => x.W.CrosswindKt <= _limits.MaxCrosswindKt)
+            .Select(e => (e.Ident, e.Lands, e.Heading, W: WindComponents.For(e.Heading, windFrom, windKt)))
+            .OrderByDescending(x => x.Lands && x.W.TailwindKt <= _limits.MaxTailwindKt)
+            .ThenByDescending(x => x.W.CrosswindKt <= _limits.MaxCrosswindKt)
+            .ThenByDescending(x => windKt < LightWindKt && LandingEnds(x.Heading) > 1)
             .ThenByDescending(x => x.W.HeadwindKt)
             .First();
         return Group(best.Ident, Tr.F("más viento de frente ({0:0} kt, cruzado {1:0} kt)", best.W.HeadwindKt, best.W.CrosswindKt));
     }
+
+    /// <summary>Con menos viento que esto (kt) manda la capacidad: un sentido con paralelas antes que una pista sola. APROXIMADO.</summary>
+    public const double LightWindKt = 10;
+
+    /// <summary>La más larga donde se puede aterrizar.</summary>
+    private string Main => _ends.First(e => e.Lands).Ident;
+
+    /// <summary>Cuántas cabeceras reciben llegadas en ese sentido.</summary>
+    private int LandingEnds(double heading) => _ends.Count(e => e.Lands && Math.Abs(GeoMath.AngleDiffDeg(e.Heading, heading)) < 5);
 
     private double TailLimit(string ident) =>
         preferred is { Count: > 0 } && preferred.Contains(ident) ? _limits.PreferredTailwindKt : _limits.MaxTailwindKt;
@@ -156,7 +169,7 @@ public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<stri
     private bool Within(string ident, double windFrom, double windKt, double maxTailwindKt)
     {
         var end = _ends.FirstOrDefault(e => e.Ident == ident);
-        if (end.Ident is null)
+        if (end.Ident is null || !end.Lands)
             return false;
         var w = WindComponents.For(end.Heading, windFrom, windKt);
         return w.TailwindKt <= maxTailwindKt && w.CrosswindKt <= _limits.MaxCrosswindKt;
@@ -191,16 +204,19 @@ public sealed class ActiveRunwaySelector(AirportData airport, IReadOnlyList<stri
         return [.. Enumerable.Range(0, a.Runways.Count).Where(i => a.Runways[i].LengthM >= min - 1)];
     }
 
-    private static List<(string, double)> Ends(AirportData a)
+    private static List<(string, double, bool)> Ends(AirportData a)
     {
         var longest = a.Runways.Count == 0 ? 0 : a.Runways.Max(r => r.LengthM);
         var min = Math.Max(Math.Min(AirlineMinLengthM, longest), longest * ShareOfLongest);
-        var list = new List<(string, double)>();
+        var list = new List<(string Ident, double Heading, bool Lands)>();
         foreach (var r in a.Runways.Where(r => r.LengthM >= min - 1).OrderByDescending(r => r.LengthM))
         {
-            list.Add((r.Primary.Ident, r.Primary.HeadingTrueDeg));
-            list.Add((r.Secondary.Ident, r.Secondary.HeadingTrueDeg));
+            list.Add((r.Primary.Ident, r.Primary.HeadingTrueDeg, Lands(r.Primary)));
+            list.Add((r.Secondary.Ident, r.Secondary.HeadingTrueDeg, Lands(r.Secondary)));
         }
-        return list;
+        // Si el dato dice que no se aterriza en ninguna, no sirve: valen todas.
+        return list.Exists(e => e.Lands) ? list : [.. list.Select(e => (e.Ident, e.Heading, true))];
+
+        static bool Lands(RunwayEnd e) => e.LandingAllowed && !e.Closed;
     }
 }

@@ -107,6 +107,16 @@ the feedback form for you.
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### On your phone, in the EFB and in the toolbar (experimental)
+The radar, the radio, your plan and the pushback planner in your phone's browser (scan a QR code), in an app on the
+simulator's tablet or in a window from the toolbar. These screens are **experimental**: they may fail or run slower than
+LUAW on the desktop, which remains the recommended way to use it.
+
+</td>
+</tr>
 </table>
 
 <details>
@@ -256,7 +266,7 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1   # release zip in ar
 
 ## Status
 
-**Beta (0.9.8).** Tested in long IFR flights in South America, Europe and the USA, and every change runs through traffic
+**Beta (0.9.9).** Tested in long IFR flights in South America, Europe and the USA, and every change runs through traffic
 scenarios without the simulator (separation, runway incursions, deadlocks). Known limits: pilots crossing runways are not
 yet coordinated by Tower, there are no VFR or very short hops yet, and the simulator-time option is experimental.
 

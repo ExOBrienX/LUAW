@@ -42,7 +42,8 @@ if (-not $SkipTests) {
 Step 'Publicación autocontenida (win-x64)'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 if (Test-Path $zip) { Remove-Item -Force $zip }
-dotnet publish $app -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o (Join-Path $stage 'LUAW') --nologo -v q
+# PathMap: que las DLL no lleven la ruta de la carpeta del desarrollador.
+dotnet publish $app -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false "-p:PathMap=$repo=/_" -o (Join-Path $stage 'LUAW') --nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'La publicación falló.' }
 
 Step 'Limpieza'
@@ -51,7 +52,8 @@ Get-ChildItem (Join-Path $stage 'LUAW') -Recurse -Include *.pdb, *.lib | Remove-
 
 # Lo que tiene que estar sí o sí: si falta algo, el paquete no sirve.
 $required = @('LUAW.exe', 'SimATC.KokoroHost.exe', 'SimConnect.dll', 'Microsoft.FlightSimulator.SimConnect.dll',
-    'data\i18n\en.json', 'data\phraseology\icao-en.json', 'data\map\world-50m.json')
+    'data\i18n\en.json', 'data\phraseology\icao-en.json', 'data\map\world-50m.json',
+    'data\msfs\luaw-efb\manifest.json', 'data\msfs\luaw-toolbar\InGamePanels\luaw-toolbar.spb')
 foreach ($f in $required) {
     if (-not (Test-Path (Join-Path $stage "LUAW\$f"))) { throw "Falta $f en el paquete." }
 }
@@ -63,7 +65,7 @@ $licenses = Join-Path $stage 'licenses'
 New-Item -ItemType Directory -Force $licenses | Out-Null
 $nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
 $assetFiles = Get-ChildItem (Join-Path $repo 'src') -Recurse -Filter project.assets.json |
-    Where-Object { $_.FullName -match 'LUAW\.(App|Core|Sim|Voice|KokoroHost)\\obj' }
+    Where-Object { $_.FullName -match 'SimATC\.(App|Core|Sim|Voice|KokoroHost)\\obj' }
 $libs = @{}
 foreach ($a in $assetFiles) {
     $json = Get-Content $a.FullName -Raw | ConvertFrom-Json

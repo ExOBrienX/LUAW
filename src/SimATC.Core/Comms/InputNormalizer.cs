@@ -55,6 +55,8 @@ public static class InputNormalizer
         "wilco", "roger", "line", "wait", "takeoff", "take-off", "short", "level", "flight", "altitude", "destination",
         "via", "approved", "monitor", "identified", "passing", "climbing", "stand", "gate", "transition", "decimal",
         "thousand", "hundred", "knots", "left", "right", "center", "centre",
+        // "lower" se corregía a "tower": "request lower" nunca se entendía (ADR-231).
+        "lower", "higher",
         // Información de tráfico (CAP 413 §5.27): "sight" no debe corregirse a "right".
         "traffic", "sight", "sighted",
         // Llegada vigilada (ADR-105): "around" se corregía a "ground" y "going around" nunca se entendía.
@@ -98,6 +100,8 @@ public static class InputNormalizer
                 continue;
             cleaned.Add(Correct(w));
         }
+
+        JoinSpelledDigits(cleaned);
 
         // 3. Números dichos → dígitos, "decimal" → ".", miles y cientos; fonético → letras.
         var output = new List<string>(cleaned.Count);
@@ -183,6 +187,43 @@ public static class InputNormalizer
             }
         }
         return string.Join(' ', output);
+    }
+
+    /// <summary>
+    /// Dígitos sueltos escritos con números, como los deja a veces el reconocimiento de voz: "2-9" → "29", "1, 1, 8, punto 1, 5"
+    /// → "118.15" (reporte de LEAS: "pista 2-9" se corregía como otra pista, ADR-240). Solo dígitos de a uno: "17 180" no se une.
+    /// </summary>
+    private static void JoinSpelledDigits(List<string> words)
+    {
+        static bool Single(string w) => w.Length == 1 && char.IsDigit(w[0]);
+        for (var i = 0; i + 1 < words.Count; i++)
+        {
+            if (!Single(words[i]))
+                continue;
+            var end = i;
+            var joined = new StringBuilder(words[i]);
+            var hasDecimal = false;
+            while (end + 1 < words.Count)
+            {
+                if (Single(words[end + 1]))
+                {
+                    joined.Append(words[++end]);
+                }
+                else if (!hasDecimal && end > i && words[end + 1] is "decimal" or "point" or "punto" or "coma" && end + 2 < words.Count
+                         && words[end + 2].All(char.IsDigit))
+                {
+                    hasDecimal = true;
+                    joined.Append('.').Append(words[end + 2]);
+                    end += 2;
+                }
+                else
+                    break;
+            }
+            if (end == i)
+                continue;
+            words[i] = joined.ToString();
+            words.RemoveRange(i + 1, end - i);
+        }
     }
 
     private static bool IsDigitToken(string w) => w.Length > 0 && w.All(c => char.IsDigit(c) || c == '.');

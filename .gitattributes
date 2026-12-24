@@ -3,3 +3,7 @@
 *.dll binary
 
 *.sh text eol=lf
+
+# Paquetes de MSFS ya armados: el simulador compara el tamaño exacto, git no debe tocar los finales de línea.
+data/msfs/** -text
+*.spb binary

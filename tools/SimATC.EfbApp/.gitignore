@@ -1,0 +1,7 @@
+# Generado por build.mjs y por el Project Editor del simulador
+dist/
+Packages/
+PackagesMetadata/
+_PackageInt/
+*.user
+PackageDefinitions/*/ContentInfo/thumbnail.jpg

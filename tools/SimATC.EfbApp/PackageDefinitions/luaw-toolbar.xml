@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AssetPackage Version="0.1.0">
+	<ItemSettings>
+		<ContentType>MISC</ContentType>
+		<Title>LUAW Toolbar</Title>
+		<Manufacturer/>
+		<Creator>LUAW</Creator>
+	</ItemSettings>
+	<Flags>
+		<VisibleInStore>false</VisibleInStore>
+		<CanBeReferenced>false</CanBeReferenced>
+	</Flags>
+	<PackageOrderHint>UI_PATCH</PackageOrderHint>
+	<AssetGroups>
+		<AssetGroup Name="ContentInfo">
+			<Type Version="0">ContentInfo</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>PackageDefinitions\luaw-toolbar\ContentInfo</AssetDir>
+			<OutputDir>ContentInfo\luaw-toolbar</OutputDir>
+		</AssetGroup>
+		<AssetGroup Name="InGamePanels_Luaw">
+			<Type Version="0">SPB</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>PackageSources\InGamePanels\</AssetDir>
+			<OutputDir>InGamePanels\</OutputDir>
+		</AssetGroup>
+		<AssetGroup Name="Panel_Luaw">
+			<Type Version="0">Copy</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>dist\luaw-toolbar\html_ui\InGamePanels\LuawPanel\</AssetDir>
+			<OutputDir>html_ui\InGamePanels\LuawPanel\</OutputDir>
+		</AssetGroup>
+		<AssetGroup Name="Icon_Luaw">
+			<Type Version="0">Copy</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>dist\luaw-toolbar\html_ui\icons\toolbar\</AssetDir>
+			<OutputDir>html_ui\icons\toolbar\</OutputDir>
+		</AssetGroup>
+	</AssetGroups>
+</AssetPackage>

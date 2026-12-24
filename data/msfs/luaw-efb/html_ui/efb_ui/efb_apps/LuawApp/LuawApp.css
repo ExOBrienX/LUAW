@@ -1,0 +1,10 @@
+.luaw-app { overflow: hidden; background: #0f1419; color: #e6edf3; }
+.luaw-app .luaw-frame { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; background: #0f1419; }
+.luaw-app .luaw-wait { position: absolute; top: 0; right: 0; bottom: 0; left: 0; padding: 20px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; background: #0f1419; }
+.luaw-app .luaw-title { font-size: 40px; font-weight: bold; margin-bottom: 14px; }
+.luaw-app .luaw-text { font-size: 22px; color: #8b98a5; text-align: center; }
+.luaw-app .luaw-close { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; line-height: 44px; text-align: center; font-size: 22px;
+  border: 1px solid #26313b; border-radius: 10px; cursor: pointer; }
+.luaw-app .luaw-close:hover { background: #26313b; }
+.luaw-efb { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }

@@ -170,6 +170,7 @@ public sealed partial class MainWindowViewModel
                 text + Tr.F(" La {0} va en el mismo sentido: puedes mantenerla y el ATC te la dará.", old), Tr.F("Aceptar la {0}", now.Runway),
                 () => SetPlanArrivalRunway(now.Runway, Tr.T("aceptó la pista en uso")), Tr.F("Mantener la {0}", old))
             {
+                Remote = true,
                 OnSecondary = () =>
                 {
                     _requestedRunway = old.ToUpperInvariant();
@@ -179,7 +180,7 @@ public sealed partial class MainWindowViewModel
             }
             : new NoticeDialog(Tr.F("Cambió tu pista de llegada en {0}", dest.Icao),
                 text + Tr.F(" La {0} ya no se usa para aterrizar.", old), Tr.T("Entendido"),
-                () => SetPlanArrivalRunway(now.Runway, Tr.T("la anterior ya no se usa")));
+                () => SetPlanArrivalRunway(now.Runway, Tr.T("la anterior ya no se usa"))) { Remote = true };
     }
 
     private string? _noticeRunwayFor;
@@ -339,6 +340,6 @@ public sealed partial class MainWindowViewModel
         var straight = GeoMath.DistanceM(u.Position, l.Threshold);
         var remaining = s.SequenceRouteNm(arrival) is { } routeNm ? Math.Max(straight, routeNm * UnitConversions.MetersPerNauticalMile) : straight;
         engine.PilotArrival = new SimATC.Core.Flight.PilotArrival(l.RunwayIndex, remaining, u.GroundSpeedKt,
-            u.AltitudeMslFt, SimATC.Core.Fleet.WakeCategory.Medium);
+            u.AltitudeMslFt, _userSpan.Wake);
     }
 }

@@ -177,6 +177,16 @@ public static class RunwayPlanner
     /// <summary>Una pista es un 20 % más larga que otra para contar como la principal del par.</summary>
     public const double MainRunwayLengthRatio = 1.2;
 
+    /// <summary>La única cabecera utilizable de una pista donde solo se despega y en un solo sentido, o null.</summary>
+    private static RunwayEnd? DepartureOnlyEnd(Runway r)
+    {
+        static bool Lands(RunwayEnd e) => !e.Closed && e.LandingAllowed;
+        static bool TakesOff(RunwayEnd e) => !e.Closed && e.TakeoffAllowed;
+        if (Lands(r.Primary) || Lands(r.Secondary) || TakesOff(r.Primary) == TakesOff(r.Secondary))
+            return null;
+        return TakesOff(r.Primary) ? r.Primary : r.Secondary;
+    }
+
     private static bool HasApproach(AirportData airport, string end)
     {
         foreach (var a in airport.Approaches)
@@ -213,7 +223,10 @@ public static class RunwayPlanner
             var rw = airport.Runways[r];
             var (end, primary) = Math.Abs(GeoMath.AngleDiffDeg(rw.Primary.HeadingTrueDeg, heading)) <= Math.Abs(GeoMath.AngleDiffDeg(rw.Secondary.HeadingTrueDeg, heading))
                 ? (rw.Primary, true) : (rw.Secondary, false);
-            if (Math.Abs(GeoMath.AngleDiffDeg(end.HeadingTrueDeg, heading)) > MaxOffCurrentDeg)
+            // Una pista que solo sirve para despegar hacia un lado (Fráncfort 18) acompaña a cualquier sentido de llegadas (ADR-237).
+            if (DepartureOnlyEnd(rw) is { } only)
+                (end, primary) = (only, ReferenceEquals(only, rw.Primary));
+            else if (Math.Abs(GeoMath.AngleDiffDeg(end.HeadingTrueDeg, heading)) > MaxOffCurrentDeg)
                 continue;
             var w = WindComponents.For(end.HeadingTrueDeg, windFromTrueDeg, windKt);
             var isCurrent = currentEnds.Contains(end.Ident);
@@ -276,6 +289,8 @@ public static class RunwayPlanner
         var terminal = gn > 0 ? new LocalPoint(gx / gn, gy / gn) : (LocalPoint?)null;
         var dep = new double[n][];
         var arr = new double[n][];
+        var depFrom = new int[n][];
+        var arrFrom = new int[n][];
         for (var k = 0; k < n; k++)
         {
             var (r, primary, _) = cands[k];
@@ -286,9 +301,10 @@ public static class RunwayPlanner
             var depSrc = graph.RunwayEntries.Where(e => e.RunwayIndex == r && Math.Abs(e.AlongM - threshold) < 800).Select(e => e.EntryNode).ToList();
             var arrSrc = graph.RunwayEntries.Where(e => e.RunwayIndex == r)
                 .Where(e => (e.AlongM - threshold) * dir is var s && s > 1200 && s < len - 300).Select(e => e.EntryNode).ToList();
-            dep[k] = GateCosts(graph, depSrc, r, gates);
-            arr[k] = GateCosts(graph, arrSrc.Count > 0 ? arrSrc : depSrc, r, gates);
+            dep[k] = GateCosts(graph, depSrc, r, gates, out depFrom[k]);
+            arr[k] = GateCosts(graph, arrSrc.Count > 0 ? arrSrc : depSrc, r, gates, out arrFrom[k]);
         }
+        var opposed = OpposedTaxi(graph, gates, depFrom, arrFrom);
         // Una cabecera desde cuyas salidas no se llega a la mayoría de las puertas no recibe llegadas, si otra puede (ADR-179:
         // en EGCC, aterrizando por la 23L las salidas W e Y no tienen camino a los puestos en los datos del simulador).
         for (var k = 0; k < n; k++)
@@ -336,6 +352,15 @@ public static class RunwayPlanner
                 var lenK = airport.Runways[cands[k].Runway].LengthM;
                 var lenJ = airport.Runways[cands[j].Runway].LengthM;
                 secondary[k] = localizer[j] && !localizer[k] || localizer[j] == localizer[k] && lenJ >= lenK * MainRunwayLengthRatio;
+                if (!secondary[k])
+                    continue;
+                // La de reserva no gana por el rodaje de frente: cuenta al menos el de la principal (ADR-239, SVMI: con la 10R las
+                // llegadas quedaban entre esa pista y la 09 y las siguientes hacían motor y al aire).
+                for (var d = 0; d < n; d++)
+                {
+                    for (var g = 0; g < gates.Count; g++)
+                        opposed[k, d][g] = Math.Max(opposed[k, d][g], opposed[j, d][g]);
+                }
             }
         }
         // LAHSO (experimental 0.9.8): dos pistas de llegadas que se cruzan, si una puede esperar antes del cruce con un
@@ -410,6 +435,8 @@ public static class RunwayPlanner
         }
         var bestCost = double.MaxValue;
         var best = Array.Empty<int>();
+        // Lo mismo contando el rodaje de frente (ADR-239), con la capacidad de llegadas de cada reparto.
+        var withOpposed = new List<(int[] Roles, double Cost, double ArrivalCapacity)>();
         var roles = new int[n]; // 0 sin usar, 1 llegadas, 2 salidas, 3 ambas
         var total = (int)Math.Pow(4, n);
         // Primero solo repartos segregados (ninguna pista mixta); la operación mixta, solo si no hay ninguno posible. Con poca
@@ -504,10 +531,26 @@ public static class RunwayPlanner
                 if ((roles[k] & 1) != 0 && currentEnds.Contains(cands[k].End.Ident))
                     cost -= 1;
             }
+            if (!lowDemand && OpposedTaxiFactor > 0)
+                withOpposed.Add(((int[])roles.Clone(), cost + OpposedTaxiFactor * OpposedCost(roles, dep, opposed, gates.Count), Capacity(roles, linked).Arrivals));
             if (cost < bestCost)
             {
                 bestCost = cost;
                 best = (int[])roles.Clone();
+            }
+        }
+        // Evitar el rodaje de frente nunca a costa de las llegadas: el reparto tiene que recibir las que llegan, o al menos las
+        // mismas que el otro (OEJN con 50 por hora: cerraba una de llegadas y hubo 13 motor y al aire).
+        if (withOpposed.Count > 0)
+        {
+            var needed = Math.Min(arrivalsPerHour, Capacity(best, linked).Arrivals);
+            bestCost = double.MaxValue;
+            foreach (var x in withOpposed)
+            {
+                if (x.ArrivalCapacity < needed || x.Cost >= bestCost)
+                    continue;
+                bestCost = x.Cost;
+                best = x.Roles;
             }
         }
         var arrivals = new List<string>();
@@ -728,6 +771,13 @@ public static class RunwayPlanner
 
     private static double CapacityCost(int[] roles, double arrivalsPerHour, double departuresPerHour, bool[,,,]? linked = null)
     {
+        var (arrCap, depCap) = Capacity(roles, linked);
+        return LoadCost(arrivalsPerHour, arrCap) + LoadCost(departuresPerHour, depCap);
+    }
+
+    /// <summary>Llegadas y salidas por hora que caben en un reparto.</summary>
+    private static (double Arrivals, double Departures) Capacity(int[] roles, bool[,,,]? linked)
+    {
         double arrCap = 0, depCap = 0;
         for (var k = 0; k < roles.Length; k++)
         {
@@ -753,7 +803,7 @@ public static class RunwayPlanner
                 depCap += DepartureRunwayCapacityHour * factor / 2;
             }
         }
-        return LoadCost(arrivalsPerHour, arrCap) + LoadCost(departuresPerHour, depCap);
+        return (arrCap, depCap);
     }
 
     /// <summary>
@@ -844,11 +894,78 @@ public static class RunwayPlanner
         return cost;
     }
 
+    /// <summary>
+    /// Costo de cada metro que una salida rueda de frente a las llegadas por la misma calle (ADR-239), en metros de rodaje.
+    /// APROXIMADO, ajustado con el Headless (EDDF). 0 lo apaga.
+    /// </summary>
+    public static double OpposedTaxiFactor { get; set; } = 4;
+
+    /// <summary>
+    /// Por pista de llegadas, de salidas y puerta: metros de la ruta de la salida que las llegadas recorren al revés, cada tramo
+    /// pesado por la parte de las llegadas que pasa por él (cerca de las puertas pasan pocas y casi no cuenta).
+    /// </summary>
+    private static double[,][] OpposedTaxi(TaxiGraph graph, List<int> gates, int[][] depFrom, int[][] arrFrom)
+    {
+        var n = depFrom.Length;
+        var result = new double[n, n][];
+        for (var a = 0; a < n; a++)
+        {
+            // Las dos rutas se buscan desde la pista: el mismo tramo en los dos árboles es de ida para uno y de vuelta para el otro.
+            var use = new Dictionary<(int From, int To), double>();
+            foreach (var g in gates)
+            {
+                for (var v = g; arrFrom[a][v] >= 0; v = arrFrom[a][v])
+                    use[(arrFrom[a][v], v)] = use.GetValueOrDefault((arrFrom[a][v], v)) + 1.0 / gates.Count;
+            }
+            for (var d = 0; d < n; d++)
+            {
+                var m = result[a, d] = new double[gates.Count];
+                for (var i = 0; i < gates.Count; i++)
+                {
+                    for (var v = gates[i]; depFrom[d][v] >= 0; v = depFrom[d][v])
+                    {
+                        if (use.TryGetValue((depFrom[d][v], v), out var share))
+                            m[i] += share * LocalPoint.Distance(graph.Position(depFrom[d][v]), graph.Position(v));
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Media por puerta, con cada salida a su pista más cercana y las llegadas repartidas entre las suyas.</summary>
+    private static double OpposedCost(int[] roles, double[][] dep, double[,][] opposed, int gates)
+    {
+        var arrivals = 0;
+        foreach (var r in roles)
+            arrivals += r & 1;
+        if (arrivals == 0 || gates == 0)
+            return 0;
+        double sum = 0;
+        for (var g = 0; g < gates; g++)
+        {
+            var d = -1;
+            for (var k = 0; k < roles.Length; k++)
+            {
+                if ((roles[k] & 2) != 0 && (d < 0 || dep[k][g] < dep[d][g]))
+                    d = k;
+            }
+            for (var a = 0; a < roles.Length && d >= 0; a++)
+            {
+                if ((roles[a] & 1) != 0)
+                    sum += opposed[a, d][g];
+            }
+        }
+        return sum / arrivals / gates;
+    }
+
     /// <summary>Distancia por el grafo (Dijkstra) desde las entradas de la pista a cada puerta; cruzar otra pista cuesta más.</summary>
-    private static double[] GateCosts(TaxiGraph graph, List<int> sources, int ownRunway, List<int> gates)
+    private static double[] GateCosts(TaxiGraph graph, List<int> sources, int ownRunway, List<int> gates, out int[] from)
     {
         var dist = new double[graph.NodeCount];
         Array.Fill(dist, double.MaxValue);
+        from = new int[graph.NodeCount];
+        Array.Fill(from, -1);
         var queue = new PriorityQueue<int, double>();
         foreach (var s in sources)
         {
@@ -872,6 +989,7 @@ public static class RunwayPlanner
                 if (du + w < dist[v])
                 {
                     dist[v] = du + w;
+                    from[v] = u;
                     queue.Enqueue(v, dist[v]);
                 }
             }

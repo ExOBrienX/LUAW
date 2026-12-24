@@ -200,11 +200,16 @@ public static class SpeechMatcher
     /// </summary>
     /// <param name="glossary">Vocabulario fijo de la fraseología (<see cref="Glossary"/>): va primero, porque el reconocedor
     /// conserva el final del contexto y lo más importante son las frases esperadas ahora.</param>
-    public static string Prompt(IReadOnlyList<(string Text, string Spoken)> expected, int maxChars = 600, string? glossary = null)
+    /// <param name="callsign">El indicativo con la telefonía ("Lufthansa 310"): las frases esperadas lo traen con el
+    /// designador OACI ("DLH310") y sin esto el reconocedor escribía la aerolínea como sonaba ("Luftanza").</param>
+    public static string Prompt(IReadOnlyList<(string Text, string Spoken)> expected, int maxChars = 600, string? glossary = null,
+        string? callsign = null)
     {
         var sb = new StringBuilder();
         if (glossary is { Length: > 0 })
             sb.Append(glossary).Append(". ");
+        if (callsign is { Length: > 0 })
+            sb.Append(callsign).Append(". ");
         var start = sb.Length;
         foreach (var (text, _) in expected)
         {

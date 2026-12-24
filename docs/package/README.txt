@@ -25,7 +25,9 @@ INSTALL
 3. Windows may show "Windows protected your PC" because the app is not code-signed.
    Click "More info" and then "Run anyway".
 
-LUAW does not modify the simulator or its Community folder.
+LUAW does not modify the simulator. It only writes to the Community folder if you press
+"Install" in Settings > LUAW inside the simulator (experimental): that adds "luaw-efb"
+and/or "luaw-toolbar", and "Remove" takes them out.
 
 
 SIMULATOR SETUP (once)
@@ -56,6 +58,20 @@ FIRST FLIGHT
 
 You can close LUAW and open it again with the simulator running: it removes its
 aircraft when it closes and offers to resume your flight.
+
+"Stop traffic" removes LUAW's aircraft without closing the app; your flight and ATC go on.
+
+
+PHONE, EFB AND TOOLBAR (EXPERIMENTAL)
+-------------------------------------
+These screens are a companion to the LUAW window. They are experimental: they may fail,
+look different or run slower than LUAW on the desktop, and are not tested in VR yet.
+LUAW must be open on your PC.
+- Phone or tablet: Settings -> Second screen -> enable it and scan the QR code. Both devices
+  must be on the same network; if Windows asks, allow private networks. The link contains a
+  key: do not share it.
+- EFB app and toolbar window: Settings -> LUAW inside the simulator -> Install. They appear
+  the next time the simulator starts. "Remove" takes them out.
 
 
 OPTIONAL DOWNLOADS (Settings)

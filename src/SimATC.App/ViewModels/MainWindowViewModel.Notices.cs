@@ -56,6 +56,7 @@ public sealed partial class MainWindowViewModel
     /// <summary>Muestra un aviso unos segundos sobre el radar (el siguiente reemplaza al anterior).</summary>
     private void ShowToast(string text)
     {
+        _toastSeq++;
         ToastText = text;
         _toastTimer?.Stop();
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(ToastSeconds) };
@@ -117,6 +118,7 @@ public sealed partial class MainWindowViewModel
                     + Tr.T("no te dará rumbos y te autorizará la aproximación cuando vengas hacia la final."),
                     Tr.T("Acepto vectores"), Secondary: Tr.T("Vuelo el procedimiento"))
                 {
+                    Remote = true,
                     OnSecondary = () =>
                     {
                         s.OwnNavigation = true;

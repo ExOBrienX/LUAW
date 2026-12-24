@@ -12,8 +12,7 @@ public class WideStandsTests
 {
     private static readonly Lazy<AirportData> Lebl = new(() => Load("LEBL"));
 
-    private static AirportData Load(string icao) =>
-        AirportCache.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", icao + ".json")))!.Airport;
+    private static AirportData Load(string icao) => SimAirports.Load(icao + ".json");
 
     // TEST DATA: medidas redondas.
     private static AircraftModel Plane(string type, string airline, double span, double nose, WakeCategory wake) =>

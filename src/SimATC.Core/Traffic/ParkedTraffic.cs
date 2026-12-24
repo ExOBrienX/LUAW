@@ -286,6 +286,18 @@ public sealed class ParkedTraffic
             result.Position, result.HeadingTrueDeg);
     }
 
+    /// <summary>¿Sigue en la lista de estacionados?</summary>
+    public bool Contains(uint objectId)
+    {
+        lock (_lock)
+        {
+            foreach (var i in _items)
+                if (i.ObjectId == objectId)
+                    return true;
+            return false;
+        }
+    }
+
     /// <summary>Saca un avión de la lista de estacionados (pasa a moverse con el motor). null si no estaba.</summary>
     public InjectedParked? Release(uint objectId)
     {

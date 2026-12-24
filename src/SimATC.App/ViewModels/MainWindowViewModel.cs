@@ -56,7 +56,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             PilotWingspanM = UserWingspanM;
             PilotShape = AircraftShapes.Of(_userSpan.Type, _userSpan.SpanM, _userSpan.Engines);
             if (_engine is { } e)
+            {
                 e.UserWingspanM = PilotWingspanM;
+                e.Control.Tower.PilotWake = _userSpan.Wake; // la estela de su tipo (ADR-228)
+            }
         });
         // El radar se refresca a 5 Hz mientras haya aviones moviéndose.
         _refresh.Tick += (_, _) =>
@@ -67,6 +70,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             if (_engine?.CheckStall(5) is { } stall)
                 Log(stall);
             UpdateDemand();
+            TickRemote();
         };
         _refresh.Start();
         InitShell();
@@ -402,16 +406,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 Status = Tr.F("Conectado · cargando {0}…", icao);
                 Stage(Tr.F("Cargando {0}…", icao), 10);
                 _airports.Log ??= Log;
-                var (airport, fromCache) = await _airports.GetFreshAsync(icao, CancellationToken.None);
-                // Sin pistas (un parque o helipuerto): el aeropuerto con pistas más cercano, si hay otro en rango.
-                if (airport.Runways.Count == 0 && _noRunways.Add(icao) && await LocateAirportAsync() is { } other && other != icao)
-                {
-                    Log(Tr.F("{0} no tiene pistas: se usa {1}.", icao, other));
-                    icao = other;
-                    _icao = icao;
-                    OnPropertyChanged(nameof(AirportText));
-                    (airport, fromCache) = await _airports.GetFreshAsync(icao, CancellationToken.None);
-                }
+                // Sin pistas (parques, helipuertos): el aeropuerto con pistas más cercano, si hay otro en rango (ADR-230).
+                var (airport, fromCache) = await AirportLocator.LoadWithRunwaysAsync(icao,
+                    i => _airports.GetFreshAsync(i, CancellationToken.None), LocateAirportAsync, _noRunways, (from, to) =>
+                    {
+                        Log(Tr.F("{0} no tiene pistas: se usa {1}.", from, to));
+                        icao = _icao = to;
+                        OnPropertyChanged(nameof(AirportText));
+                    });
                 SetAirport(airport, fromCache);
                 Change(_settings with { LastAirport = icao });
             }
@@ -498,7 +500,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ? Tr.F("{0} {1} {2:0} kt · {3} · {4}", a.Callsign, FlightLevelText(a.AltitudeFt), a.SpeedKt, PhaseText(a.Phase), a.Destination)
                 : Tr.F("{0} {1:0} kt{2} · {3}{4}", a.Callsign, a.SpeedKt, (a.AglFt > 20 ? $" {a.AglFt:0} ft" : ""), PhaseText(a.Phase), hold);
             markers.Add(new TrafficMarker(a.Position, a.HeadingDeg, label, a.ObjectId, waiting, a.SpeedKt, a.WingspanM,
-                AircraftShapes.Of(a.Type, a.WingspanM, a.Engines)));
+                AircraftShapes.Of(a.Type, a.WingspanM, a.Engines), a.Airborne));
         }
         Traffic = markers;
         UpdateInspector(parked, moving);

@@ -1,6 +1,7 @@
 using SimATC.App.Efb;
 using SimATC.Core.Efb;
 using SimATC.Core.Engine;
+using SimATC.Core.Fleet;
 using SimATC.Core.Traffic;
 
 namespace SimATC.App.ViewModels;
@@ -28,7 +29,9 @@ public sealed partial class MainWindowViewModel
 
     private void PublishEfb(IReadOnlyList<InjectedParked> parked, AgentSnapshot[] moving)
     {
-        if (_efbServer is not { Running: true, Clients: > 0 } server)
+        var efb = _efbServer is { Running: true, Clients: > 0 } ? _efbServer : null;
+        var remote = _remote is { Clients: > 0 } ? _remote : null;
+        if (efb is null && remote is null)
             return;
         var now = _atcClock.Elapsed.TotalSeconds;
         if (now - _efbLastS < EfbIntervalS)
@@ -39,21 +42,28 @@ public sealed partial class MainWindowViewModel
         {
             // Estacionados: en tierra, a la elevación del aeropuerto (la tablet puede ocultarlos).
             _efbTargets.Add(new EfbTarget(p.ObjectId, p.Aircraft.TailNumber, p.Aircraft.Type, p.Position, p.HeadingDeg,
-                Airport?.ElevationFt ?? 0, 0, true, true));
+                Airport?.ElevationFt ?? 0, 0, true, true,
+                Shape: (int)AircraftShapes.Of(p.Aircraft.Type, p.Aircraft.Match.Model.WingspanM, p.Aircraft.Match.Model.EngineCount),
+                SpanM: p.Aircraft.Match.Model.WingspanM));
         }
         foreach (var a in moving)
         {
             _efbTargets.Add(new EfbTarget(a.ObjectId, a.Callsign, a.Type, a.Position, a.HeadingDeg,
-                a.Airborne ? a.AltitudeFt : (Airport?.ElevationFt ?? 0) + a.AglFt, a.SpeedKt, !a.Airborne, false, a.Origin, a.Destination));
+                a.Airborne ? a.AltitudeFt : (Airport?.ElevationFt ?? 0) + a.AglFt, a.SpeedKt, !a.Airborne, false, a.Origin, a.Destination,
+                (int)AircraftShapes.Of(a.Type, a.WingspanM, a.Engines), a.WingspanM,
+                a.Hold != HoldKind.None && a.SpeedKt < 1, PhaseText(a.Phase)));
         }
         EfbOwnship? me = UserState is { } u
-            ? new EfbOwnship(u.Position, u.HeadingTrueDeg, u.AltitudeMslFt, u.GroundSpeedKt, u.OnGround)
+            ? new EfbOwnship(u.Position, u.HeadingTrueDeg, u.AltitudeMslFt, u.GroundSpeedKt, u.OnGround,
+                (int)PilotShape, PilotWingspanM)
             : null;
         if (!ReferenceEquals(_efbRouteFrom, PlanRoute))
         {
             _efbRouteFrom = PlanRoute;
             _efbRoute = PlanRoute?.Select(pp => (pp.Position, pp.Name)).ToList();
         }
-        server.Publish(_efbFeed.Build(me, _efbTargets, now, _efbRoute));
+        var json = _efbFeed.Build(me, _efbTargets, now, _efbRoute);
+        efb?.Publish(json);
+        remote?.PublishRadar(json);
     }
 }

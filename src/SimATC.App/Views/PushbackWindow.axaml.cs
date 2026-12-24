@@ -16,11 +16,17 @@ public partial class PushbackWindow : Window
         DataContextChanged += (_, _) =>
         {
             if (_vm is not null)
+            {
                 _vm.CloseRequested -= OnFinished;
+                _vm.CloseNowRequested -= Close;
+            }
             _vm = DataContext as PushbackViewModel;
             Canvas.Model = _vm;
             if (_vm is not null)
+            {
                 _vm.CloseRequested += OnFinished;
+                _vm.CloseNowRequested += Close;
+            }
         };
     }
 

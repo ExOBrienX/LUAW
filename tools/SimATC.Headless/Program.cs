@@ -69,6 +69,8 @@ IReadOnlyList<(int A, int B, bool BothDepartures)> linkedRunways = [];
 IReadOnlyList<SimATC.Core.Atc.HoldShortRule> holdShortRules = [];
 // --no-linked: sin pistas dependientes (fase B de la experimental 0.9.8), como antes.
 SimATC.Core.Atc.RunwayPlanner.LinkedRunwaysAllowed = !args.Contains("--no-linked");
+if (args.Contains("--no-opposed"))
+    SimATC.Core.Atc.RunwayPlanner.OpposedTaxiFactor = 0;
 SimATC.Core.Atc.RunwayPlanner.LinkedArrivalDepartureAllowed = args.Contains("--linked-arrdep");
 SimATC.Core.Atc.RunwayPlanner.ConvergingArrivalDepartureAllowed = !args.Contains("--no-conv-arrdep");
 // "auto" (ADR-091): pista en uso por el viento del escenario y reparto automático de llegadas y salidas, como en la app.
@@ -115,7 +117,6 @@ if (!args.Contains("--no-flows") && scenario.Runways.Length > 0)
     }
     // La pista de reserva sin usar sirve de calle (ADR-160), como en la app.
     graph.SetStandbyRunways(standbyRunways);
-    graph.SetFlows(ends);
     // Y las calles de salida de las pistas de llegada, alejándose de la pista (ADR-092), como en la app.
     var arrEnds = new List<(int, bool)>();
     foreach (var ident in scenario.Arrivals?.Runways ?? [])
@@ -128,6 +129,7 @@ if (!args.Contains("--no-flows") && scenario.Runways.Length > 0)
                 arrEnds.Add((r, false));
         }
     }
+    graph.SetFlows(ends, args.Contains("--no-arrival-lanes") ? null : arrEnds);
     if (!args.Contains("--no-exit-flows"))
         graph.SetArrivalExitFlows(arrEnds);
     Console.WriteLine($"Sentidos de circulación para {string.Join("/", scenario.Runways)}: {graph.FlowEdgeCount} tramos; " +

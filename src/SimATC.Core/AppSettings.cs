@@ -135,6 +135,12 @@ public sealed record AppSettings
     /// <summary>Experimental (ADR-194): programar el tráfico con la hora del simulador y su simrate, no con la del PC.</summary>
     public bool SimTimeExperimental { get; init; }
 
+    /// <summary>Segunda pantalla en el móvil (RF-44b, ADR-220): apagada por defecto.</summary>
+    public bool RemoteScreen { get; init; }
+
+    /// <summary>Clave secreta de la segunda pantalla; se crea al activarla y se guarda para que el enlace siga sirviendo.</summary>
+    public string? RemoteKey { get; init; }
+
     /// <summary>Igualdad por valor, incluida la lista de carpetas (un record compararía la lista por referencia).</summary>
     public bool Equals(AppSettings? other) =>
         other is not null && Mode == other.Mode && Strictness == other.Strictness && CopilotTunesCom1 == other.CopilotTunesCom1
@@ -152,7 +158,8 @@ public sealed record AppSettings
         && InjectRadiusNm == other.InjectRadiusNm && SimTimeExperimental == other.SimTimeExperimental
         && MicEnabled == other.MicEnabled && MicDevice == other.MicDevice && MicGain == other.MicGain && MicThreshold == other.MicThreshold
         && MicPttKey == other.MicPttKey && MicPttPad == other.MicPttPad && MicPttPadButton == other.MicPttPadButton && MicAutoListen == other.MicAutoListen && MicBeep == other.MicBeep && MicAutoSend == other.MicAutoSend
-        && MicLivePreview == other.MicLivePreview && UiLanguage == other.UiLanguage;
+        && MicLivePreview == other.MicLivePreview && UiLanguage == other.UiLanguage
+        && RemoteScreen == other.RemoteScreen && RemoteKey == other.RemoteKey;
 
     public override int GetHashCode() => HashCode.Combine(Mode, Strictness, MaxGround, RadarFps, SimBriefUser, LastAirport, ExtraModelFolders.Count);
 

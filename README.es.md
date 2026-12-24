@@ -109,6 +109,16 @@ faltan, y **Reportar un problema** junta tus logs en un zip (sin tu usuario de W
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### En el móvil, en la EFB y en la barra (experimental)
+El radar, la radio, el plan y el pushback en el navegador del móvil (se escanea un QR), en una app de la tablet del
+simulador o en una ventana de la barra. Son pantallas **experimentales**: pueden fallar o ir más lentas que LUAW en el
+escritorio, que sigue siendo la forma recomendada de usarlo.
+
+</td>
+</tr>
 </table>
 
 <details>
@@ -309,7 +319,7 @@ dotnet run -c Release --project tests/SimATC.Benchmarks
 
 ## Estado
 
-**Beta (0.9.7).** Probado en vuelos IFR largos en Sudamérica, Europa y Estados Unidos, y cada cambio pasa por
+**Beta (0.9.9).** Probado en vuelos IFR largos en Sudamérica, Europa y Estados Unidos, y cada cambio pasa por
 escenarios de tráfico sin el simulador (separación, incursiones en pista, bloqueos). Límites conocidos: la Torre todavía
 no coordina los cruces de pista del piloto, todavía no hay vuelos VFR ni saltos muy cortos, y la opción de hora del
 simulador es experimental.

@@ -109,4 +109,13 @@ public class SpeechMatcherTests
         Assert.EndsWith("Say again, LAN205.", prompt);
         Assert.Equal(SpeechMatcher.Prompt(Expected), SpeechMatcher.Prompt(Expected, glossary: ""));
     }
+
+    /// <summary>La telefonía va en el contexto (prueba de Marco: sin ella el reconocedor escribía "Luftanza").</summary>
+    [Fact]
+    public void The_prompt_carries_the_callsign_telephony()
+    {
+        var prompt = SpeechMatcher.Prompt(Expected, glossary: "request taxi", callsign: "Lufthansa 310"); // TEST DATA
+        Assert.StartsWith("request taxi. Lufthansa 310. LAN205", prompt);
+        Assert.EndsWith("Say again, LAN205.", prompt);
+    }
 }

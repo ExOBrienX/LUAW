@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AssetPackage Version="0.1.0">
+	<ItemSettings>
+		<ContentType>MISC</ContentType>
+		<Title>LUAW EFB</Title>
+		<Manufacturer/>
+		<Creator>LUAW</Creator>
+	</ItemSettings>
+	<Flags>
+		<VisibleInStore>false</VisibleInStore>
+		<CanBeReferenced>true</CanBeReferenced>
+	</Flags>
+	<PackageOrderHint>MISC</PackageOrderHint>
+	<AssetGroups>
+		<AssetGroup Name="ContentInfo">
+			<Type Version="0">ContentInfo</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>PackageDefinitions\luaw-efb\ContentInfo</AssetDir>
+			<OutputDir>ContentInfo\luaw-efb</OutputDir>
+		</AssetGroup>
+		<AssetGroup Name="efb_apps_luaw">
+			<Type Version="0">Copy</Type>
+			<Flags>
+				<FSXCompatibility>false</FSXCompatibility>
+			</Flags>
+			<AssetDir>dist\luaw-efb\html_ui\efb_ui\efb_apps\LuawApp\</AssetDir>
+			<OutputDir>.\html_ui\efb_ui\efb_apps\LuawApp\</OutputDir>
+		</AssetGroup>
+	</AssetGroups>
+</AssetPackage>

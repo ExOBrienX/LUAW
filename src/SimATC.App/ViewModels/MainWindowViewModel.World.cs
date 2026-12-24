@@ -268,7 +268,8 @@ public partial class MainWindowViewModel
     /// Descarga de las aerovías (ADR-064), unos fijos por segundo en segundo plano: primero lo que se ve en el radar (con la
     /// capa de aerovías encendida y una zona de menos de ~600 NM), después el mundo entero empezando por tu zona. Solo los
     /// fijos que pueden tener aerovías (VOR y waypoints de 5 letras; los terminales como "BL530" no). Con todo descargado, la
-    /// búsqueda de rutas por aerovías es instantánea en cualquier parte. Cada 5 min guarda la caché en disco.
+    /// búsqueda de rutas por aerovías es instantánea en cualquier parte. Guarda la caché en disco cada 5 min si llegaron muchos
+    /// fijos, y si no cada 30.
     /// </summary>
     private async Task CrawlAirwaysAsync()
     {
@@ -285,7 +286,9 @@ public partial class MainWindowViewModel
                 continue;
             try
             {
-                if ((DateTime.UtcNow - lastSave).TotalMinutes >= 5 && db.Count != savedCount)
+                // Reescribe el archivo entero (~1 s de CPU): cada 5 min solo si llegaron muchos fijos; si no, cada 30 (ADR-238).
+                var sinceSave = (DateTime.UtcNow - lastSave).TotalMinutes;
+                if (sinceSave >= 5 && db.Count - savedCount >= 500 || sinceSave >= 30 && db.Count != savedCount)
                 {
                     lastSave = DateTime.UtcNow;
                     savedCount = db.Count;

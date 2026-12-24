@@ -26,6 +26,7 @@ the bundled libraries are in the `licenses` folder of the download.
 | NAudio (Core, WinMM) | MIT | © Mark Heath |
 | Whisper.net and its runtime (whisper.cpp) | MIT | © Sandro Hanea; © Georgi Gerganov |
 | ONNX Runtime | MIT | © Microsoft Corporation |
+| EFB API of the MSFS 2024 SDK (`@efb/efb-api`, inside `data/msfs/luaw-efb`) | MIT | © Asobo Studio |
 | SimConnect (`SimConnect.dll`, `Microsoft.FlightSimulator.SimConnect.dll`) | Microsoft Flight Simulator SDK license | © Microsoft Corporation |
 
 `SimConnect.dll` and its managed wrapper are distributed unmodified, only so that LUAW can talk to Microsoft Flight

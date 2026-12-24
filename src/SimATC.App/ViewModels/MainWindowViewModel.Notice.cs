@@ -17,6 +17,9 @@ public sealed record NoticeDialog(string Title, string Text, string Primary, Act
 
     public bool HasSecondary => Secondary is not null;
 
+    /// <summary>Se puede contestar desde la segunda pantalla (avisos del vuelo; las confirmaciones del PC, no).</summary>
+    public bool Remote { get; init; }
+
     /// <summary>Detalle largo en secciones (las notas de una versión nueva, ADR-192), o null.</summary>
     public IReadOnlyList<SimATC.Core.ReleaseNoteLine>? Details { get; init; }
 
@@ -70,10 +73,17 @@ public sealed partial class MainWindowViewModel
             + Tr.T("Puedes volver a llenarlo con «Rellenar ahora» o «Iniciar tráfico»."),
             Tr.T("Limpiar tráfico"), ClearTrafficCore, Tr.T("Cancelar"), Danger: true);
 
+    /// <summary>"Parar tráfico" (ADR-225): confirma antes de detener el tráfico y borrar los aviones.</summary>
+    private void AskStopTraffic() =>
+        Notice = new NoticeDialog(Tr.T("¿Parar el tráfico?"),
+            Tr.T("Se detienen las salidas, llegadas y vuelos de LUAW y se borran del simulador todos sus aviones. ")
+            + Tr.T("Tu vuelo y el ATC siguen igual. Puedes volver a empezar con «Iniciar tráfico»."),
+            Tr.T("Parar tráfico"), StopTrafficCore, Tr.T("Cancelar"), Danger: true);
+
     /// <summary>Se cortó la conexión con el simulador estando en vuelo (no por «Reconectar»).</summary>
     private void NoticeConnectionLost() =>
         Notice = new NoticeDialog(Tr.T("Se perdió la conexión con el simulador"),
             Tr.T("LUAW sigue abierto y se conecta solo cuando MSFS vuelva. Los aviones que había creado ya no están. ")
             + Tr.T("Si tenías un vuelo en curso, al reconectar te ofrecerá retomarlo donde quedó."),
-            Tr.T("Entendido"));
+            Tr.T("Entendido")) { Remote = true };
 }

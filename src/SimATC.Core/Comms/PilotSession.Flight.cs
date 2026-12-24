@@ -1043,7 +1043,12 @@ public sealed partial class PilotSession
             return _approachCleared ? [Say(station, "atc.continue_approach", [])] : LastFrom(station, nowS) ?? [];
         if (m.Has(PilotIntent.RunwayVacated) && Phase == PilotPhase.TaxiIn && TaxiInRoute is not null)
             return LastFrom(station, nowS) ?? [];
-        if (m.Has(PilotIntent.RequestDescent) && Phase == PilotPhase.Arrival && _approachCleared)
+        // "Solicito nivel X" más abajo de donde va es un descenso, sea cual sea X (ADR-231: bajo FL150, o a menos de 300 ft,
+        // respondía "ascienda").
+        var nowFt = ctx.AltitudeFt?.Invoke();
+        var lowerAsked = m.Has(PilotIntent.RequestClimb) && m.AltitudeFt is { } level0 && nowFt is { } n0 && level0 < n0;
+        var descentAsked = m.Has(PilotIntent.RequestDescent) || lowerAsked;
+        if (descentAsked && Phase == PilotPhase.Arrival && _approachCleared)
             return [Say(station, "atc.continue_approach", [])];
         if (m.Has(PilotIntent.RequestDirect))
             return DirectTo(station, m.Fix, nowS);
@@ -1055,7 +1060,7 @@ public sealed partial class PilotSession
         // nivel (antes respondía "ascienda"); "solicito descenso a nivel 330" respeta el nivel pedido. No cuenta como el
         // descenso de llegada: el del TOD llega igual después.
         if (m.AltitudeFt is { } lower && (m.Has(PilotIntent.RequestDescent) || m.Has(PilotIntent.RequestClimb))
-            && Phase is PilotPhase.WithApproach or PilotPhase.EnRoute && lower < (ctx.AltitudeFt?.Invoke() ?? 0) - 300 && lower >= MinCruiseRequestFt)
+            && Phase is PilotPhase.WithApproach or PilotPhase.EnRoute && lower < (nowFt ?? 0) && lower >= MinCruiseRequestFt)
         {
             return [Descend(station, lower, OriginTa ?? DestTa, nowS, approachDescent: false)];
         }
@@ -1067,15 +1072,18 @@ public sealed partial class PilotSession
             return [FlightInstruction(station, "atc.expect_descent_after", new() { ["level"] = level, ["fix"] = after },
                 new ExpectedReadback(Callsign), "pilot.readback_maintaining", new() { ["level"] = level }, nowS)];
         }
-        if (m.Has(PilotIntent.RequestDescent) && Phase is PilotPhase.EnRoute or PilotPhase.Arrival)
+        if (descentAsked && Phase is PilotPhase.EnRoute or PilotPhase.Arrival)
         {
-            var alt = ctx.AltitudeFt?.Invoke() ?? 0;
+            var alt = nowFt ?? 0;
             var lowest = arrival?.InitialAltitudeFt ?? 4000;
             var target = Math.Max(lowest, Math.Floor((alt - 4000) / 1000) * 1000);
-            if (m.AltitudeFt is { } asked && asked < alt - 300)
+            if (m.AltitudeFt is { } asked && asked < alt)
                 target = Math.Max(lowest, asked);
             return [Descend(station, target, Phase == PilotPhase.Arrival ? DestTa : DestTa ?? OriginTa, nowS)];
         }
+        // Recién salido y pide bajar de FL150: se le repite lo vigente (sin datos del terreno no se lo baja).
+        if (lowerAsked && Phase == PilotPhase.WithApproach)
+            return LastFrom(station, nowS);
         if (m.Has(PilotIntent.RequestClimb) && m.AltitudeFt is { } wanted && Phase is PilotPhase.WithApproach or PilotPhase.EnRoute)
         {
             _clearedFt = wanted;

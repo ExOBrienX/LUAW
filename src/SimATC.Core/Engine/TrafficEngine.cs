@@ -679,10 +679,26 @@ public sealed class TrafficEngine
             // Si hubo recolección de memoria de .NET en este cuadro, la pausa pudo ser suya y no de SimConnect.
             var gcs = GC.CollectionCount(0) - gen0;
             var full = GC.CollectionCount(2) - gen2;
-            var gc = gcs == 0 ? Tr.T("sin recolección de memoria") : full > 0 ? Tr.T("con recolección completa de memoria") : Tr.F("con {0} recolección(es) de memoria", gcs);
+            var gc = gcs == 0 ? Tr.T("sin recolección de memoria") : full > 0 ? FullGcText() : Tr.F("con {0} recolección(es) de memoria", gcs);
             _log(Tr.F("Cuadro lento: {0:0} µs (lógica {1:0} µs en {2} ticks, simulador {3:0} µs, {4} aviones, ", us, logic, _lastTicks, bridge, _agents.Count) +
                  Tr.F("{0:0} ms desde el anterior, {1}).", frame.RealSeconds * 1000, gc));
         }
+    }
+
+    /// <summary>
+    /// Qué recolección completa fue y cuánto detuvo a LUAW de verdad (ADR-238): si la pausa es corta, el cuadro lento fue otra cosa.
+    /// </summary>
+    private static string FullGcText()
+    {
+        var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        var background = GC.GetGCMemoryInfo(GCKind.Background);
+        var i = blocking.Index > background.Index ? blocking : background;
+        var pauseMs = 0.0;
+        foreach (var p in i.PauseDurations)
+            pauseMs += p.TotalMilliseconds;
+        return Tr.F("con recolección completa de memoria: pausa {0:0} ms, {1}, LUAW usa {2:0} MB, memoria del PC al {3:0} %", pauseMs,
+            i.Concurrent ? Tr.T("en segundo plano") : Tr.T("con el programa detenido"), i.HeapSizeBytes / 1048576.0,
+            i.TotalAvailableMemoryBytes > 0 ? 100.0 * i.MemoryLoadBytes / i.TotalAvailableMemoryBytes : 0);
     }
 
     private void Frame(FrameInfo frame)

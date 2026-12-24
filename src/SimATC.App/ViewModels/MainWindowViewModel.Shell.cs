@@ -51,6 +51,8 @@ public sealed partial class MainWindowViewModel
             RefreshTraffic();
         if (value == "manual")
             EnsureManual();
+        if (value == "settings")
+            RefreshSimPackages();
         foreach (var name in new[] { nameof(IsRadar), nameof(IsComms), nameof(IsPlan), nameof(IsTrafficPanel), nameof(IsSettings), nameof(IsDiag), nameof(IsBriefing), nameof(IsFlights), nameof(IsManual),
                      nameof(ShowDockedRadar), nameof(ShowRadarElsewhere) })
             OnPropertyChanged(name);
@@ -510,6 +512,7 @@ public sealed partial class MainWindowViewModel
         // Hora del tráfico (ADR-194): entre muestras del simulador avanza con el simrate y se detiene en pausa.
         _trafficClock.UseSimulatorTime = _settings.SimTimeExperimental;
         _bridge.Frame += f => _trafficClock.Advance(f.RealSeconds, f.SimRate, f.Paused);
+        _ = new Core.Traffic.ParkedSettler(_bridge, _parked, Log); // vive suscrito al puente (ADR-232)
         InitPlan();
         _clock.Start();
         UtcTime = _trafficClock.Now.ToString("HH:mm") + " Z";
@@ -517,5 +520,6 @@ public sealed partial class MainWindowViewModel
         InitVoice();
         InitMic();
         InitEfb();
+        InitRemote();
     }
 }

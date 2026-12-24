@@ -445,7 +445,16 @@ public sealed partial class MainWindowViewModel
             _glossaryFor = _phrases;
             _glossary = _phrases is { } ph ? SpeechMatcher.Glossary(ph.Templates) : null;
         }
-        return SpeechMatcher.Prompt(expected, glossary: _glossary);
+        return SpeechMatcher.Prompt(expected, glossary: _glossary, callsign: SpokenCallsign());
+    }
+
+    /// <summary>"DLH310" → "Lufthansa 310" (la telefonía de la base de aerolíneas con el número en cifras), o null.</summary>
+    private string? SpokenCallsign()
+    {
+        if (_session?.Callsign is not { } cs || AirlineTelephony.Split(cs) is not { } p || _airlines.Find(p.Airline) is not { } a)
+            return null;
+        var name = System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(a.Telephony.ToLowerInvariant());
+        return $"{name} {p.Number}";
     }
 
     /// <summary>

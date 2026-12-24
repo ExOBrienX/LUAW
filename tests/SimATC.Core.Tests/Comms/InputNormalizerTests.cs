@@ -17,6 +17,11 @@ public class InputNormalizerTests
     [InlineData("runway 17 right", "runway 17r")]
     [InlineData("information alfa", "information a")]
     [InlineData("Eh, request taxi please", "request taxi")]
+    [InlineData("pista 2-9 via alfa", "pista 29 via a")]      // reconocimiento de voz (ADR-240)
+    [InlineData("torre, 1, 1, 8, punto 1, 5", "torre 118.15")]
+    [InlineData("runway 1 7 left", "runway 17l")]
+    [InlineData("heading 2 9 0 speed 180", "heading 290 speed 180")]
+    [InlineData("stand 5 via alfa 2", "stand 5 via a 2")]
     [InlineData("requst taxi", "request taxi")]           // tipeo: falta una letra
     [InlineData("cleard to SCIE", "cleared to scie")]       // tipeo
     [InlineData("holdng short runway 17R", "holding short runway 17r")]

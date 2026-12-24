@@ -257,6 +257,8 @@ public sealed partial class MainWindowViewModel
         }
         if (_session is { } s)
         {
+            if (_listening || _transcribing)
+                s.PilotTalking(_atcClock.Elapsed.TotalSeconds);
             Deliver(s.Tick(_atcClock.Elapsed.TotalSeconds));
             if (s.TrackLine(_atcClock.Elapsed.TotalSeconds) is { } track)
                 Log(track); // altura, velocidad, tramo y millas: para revisar después lo que decidió el ATC (0.9.8)
@@ -399,6 +401,13 @@ public sealed partial class MainWindowViewModel
             delayS = Math.Max(0.3, delayS - 1.5);
         DispatcherTimer.RunOnce(async () =>
         {
+            // El piloto colacionó durante la pausa: el llamado ya no se dice (ADR-240).
+            if (_session?.IsStale(r) == true)
+            {
+                TransmitNext();
+                UpdateCommsView();
+                return;
+            }
             var voice = VoiceOn;
             // Con voz, el mensaje aparece cuando empieza a sonar y la cola sigue cuando terminó (etapa 5b).
             await Speak(r.Station.Khz, Voice.VoiceRole.Atc, r.Station.Callsign, r.Text, duration =>

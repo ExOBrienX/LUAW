@@ -22,6 +22,30 @@ public class AirportLocatorTests
         Assert.Equal("SCEL", AirportLocator.WhereIs(runwayEnd, true, 0, List)!.Icao);
     }
 
+    /// <summary>ADR-230 (reporte en Dubái, 2026-12-15): OMGZX y OM9EP, sin pistas, quedaban más cerca del puesto que OMDB.</summary>
+    [Fact]
+    public async Task Skips_every_neighbour_without_runways()
+    {
+        // TEST DATA: posiciones inventadas, con el orden de cercanía del reporte.
+        var pilot = Scel.Position;
+        NearbyAirport[] nearby = [new("OMDB", GeoMath.Destination(pilot, 90, 2500), 0), new("OM9EP", GeoMath.Destination(pilot, 0, 900), 0),
+            new("OMGZX", GeoMath.Destination(pilot, 180, 500), 0)];
+        var small = TestAirports.Small();
+        var skip = new HashSet<string>();
+        var log = new List<string>();
+        Task<string?> Next() => Task.FromResult(AirportLocator.WhereIs(pilot, true, 0, [.. nearby.Where(a => !skip.Contains(a.Icao))])?.Icao);
+        Task<(AirportData, bool)> Load(string icao) => Task.FromResult((small with { Icao = icao, Runways = icao == "OMDB" ? small.Runways : [] }, false));
+
+        var (airport, _) = await AirportLocator.LoadWithRunwaysAsync((await Next())!, Load, Next, skip, (a, b) => log.Add($"{a}>{b}"));
+        Assert.Equal("OMDB", airport.Icao);
+        Assert.Equal(["OMGZX>OM9EP", "OM9EP>OMDB"], log);
+
+        // Si ninguno tiene pistas, termina con el último, sin dar vueltas.
+        skip.Clear();
+        nearby = nearby[1..];
+        Assert.Equal("OM9EP", (await AirportLocator.LoadWithRunwaysAsync((await Next())!, Load, Next, skip)).Airport.Icao);
+    }
+
     [Fact]
     public void In_flight_or_far_away_there_is_no_airport()
     {

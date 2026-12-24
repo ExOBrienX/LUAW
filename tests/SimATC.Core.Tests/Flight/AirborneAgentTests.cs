@@ -315,6 +315,40 @@ public class AirborneAgentTests
         Assert.Equal(FlightPhase.Landed, a.Phase);
     }
 
+    /// <summary>
+    /// GEC8479 (EDDF, 2026-12-15): su llegada pasaba por encima del aeropuerto y esperaba ahí; al salir de la espera saltó al
+    /// umbral, el punto más cercano, 8754 ft más arriba, e hizo motor y al aire. Ahora sigue desde el fijo de la espera.
+    /// </summary>
+    [Fact]
+    public void Leaving_a_hold_over_the_airport_continues_the_arrival_in_order()
+    {
+        var l = FlightPlanner.LandingFor(Scel.Value, Graph.Value, "17R", PerformanceCategory.MediumJet)!;
+        GeoPoint Out(double deg, double nm) => GeoMath.Destination(l.Threshold, l.HeadingDeg + deg, nm * Nm);
+        // TEST DATA: llegada desde el sur que cruza el campo, se aleja y vuelve por la final.
+        var over = GeoMath.Destination(l.Threshold, l.HeadingDeg + 90, 1.5 * Nm);
+        var path = new FlightPath([
+            (Out(0, 40), "SOUTH", PathSection.Star),
+            (over, "OVER", PathSection.Star),
+            (Out(150, 18), "BASE", PathSection.Approach),
+            (Out(180, 14), "FINAL", PathSection.Approach),
+            (l.Threshold, "", PathSection.Final),
+        ]);
+        var start = Out(0, 25);
+        var a = new AirborneAgent("GEC8479", "GEC", "A321", "SCTE", "SCEL", null, PerformanceCategory.MediumJet, path, start,
+            12_000, GeoMath.InitialBearingDeg(start, over), 280, 0, 35_000, l) { StartTarget = 1, LandingCleared = true, ControlledArrival = true };
+        a.Hold();
+        Assert.Equal("OVER", a.HoldFixName);
+        for (var t = 0.0; t < 15 * 60 || GeoMath.DistanceM(a.Position, over) > 2 * Nm; t += 0.1)
+            a.Step(0.1);
+        a.ResumeFromHolding();
+        a.Step(0.1);
+        Assert.True(a.RemainingNm > 25, $"quedan {a.RemainingNm:0.0} NM");
+        for (var t = 0.0; t < 3600 && a.Phase != FlightPhase.Landed; t += 0.1)
+            a.Step(0.1);
+        Assert.Equal(FlightPhase.Landed, a.Phase);
+        Assert.Equal(0, a.GoArounds);
+    }
+
     /// <summary>El piloto en la secuencia (ADR-076): el IA detrás reduce por él; con el IA adelante, cuenta "uno antes".</summary>
     [Fact]
     public void The_pilot_is_part_of_the_arrival_sequence()

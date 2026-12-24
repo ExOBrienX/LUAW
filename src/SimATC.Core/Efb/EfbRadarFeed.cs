@@ -7,10 +7,12 @@ namespace SimATC.Core.Efb;
 
 /// <summary>Un avión para el radar del EFB (ADR-073). Altitud en pies MSL, velocidad en nudos, rumbo verdadero.</summary>
 public readonly record struct EfbTarget(uint Id, string Callsign, string? Type, GeoPoint Position, double HeadingDeg,
-    double AltitudeFt, double SpeedKt, bool OnGround, bool Parked, string? Origin = null, string? Destination = null);
+    double AltitudeFt, double SpeedKt, bool OnGround, bool Parked, string? Origin = null, string? Destination = null,
+    int Shape = -1, double SpanM = 0, bool Holding = false, string? Phase = null);
 
 /// <summary>El avión del piloto para el radar del EFB.</summary>
-public readonly record struct EfbOwnship(GeoPoint Position, double HeadingDeg, double AltitudeFt, double SpeedKt, bool OnGround);
+public readonly record struct EfbOwnship(GeoPoint Position, double HeadingDeg, double AltitudeFt, double SpeedKt, bool OnGround,
+    int Shape = -1, double SpanM = 0, string? Label = null);
 
 /// <summary>
 /// Arma el mensaje JSON del radar del EFB (ADR-073): el avión del piloto y el tráfico dentro de <see cref="RangeNm"/>,
@@ -36,8 +38,9 @@ public sealed class EfbRadarFeed
 
     /// <summary>El mensaje en UTF-8 (válido hasta la próxima llamada).</summary>
     /// <param name="route">La ruta del plan del piloto (fijos con nombre), o null.</param>
+    /// <param name="runways">Las pistas del aeropuerto activo (para la segunda pantalla, ADR-220), o null.</param>
     public ReadOnlyMemory<byte> Build(EfbOwnship? me, IReadOnlyList<EfbTarget> traffic, double nowS,
-        IReadOnlyList<(GeoPoint Position, string Name)>? route = null)
+        IReadOnlyList<(GeoPoint Position, string Name)>? route = null, IReadOnlyList<Airports.Runway>? runways = null)
     {
         _buffer.Clear();
         _near.Clear();
@@ -54,6 +57,13 @@ public sealed class EfbRadarFeed
             w.WriteNumber("alt", Math.Round(own.AltitudeFt));
             w.WriteNumber("gs", Math.Round(own.SpeedKt));
             w.WriteBoolean("gnd", own.OnGround);
+            // Silueta y etiqueta como en el radar de LUAW (segunda pantalla, ADR-220).
+            if (own.Shape >= 0)
+                w.WriteNumber("sh", own.Shape);
+            if (own.SpanM > 0)
+                w.WriteNumber("span", Math.Round(own.SpanM, 1));
+            if (own.Label is { Length: > 0 } label)
+                w.WriteString("label", label);
             w.WriteEndObject();
             foreach (var t in traffic)
             {
@@ -95,6 +105,14 @@ public sealed class EfbRadarFeed
                 w.WriteString("from", o);
             if (t.Destination is { Length: > 0 } d)
                 w.WriteString("to", d);
+            if (t.Shape >= 0)
+                w.WriteNumber("sh", t.Shape);
+            if (t.SpanM > 0)
+                w.WriteNumber("span", Math.Round(t.SpanM, 1));
+            if (t.Holding)
+                w.WriteBoolean("hold", true);
+            if (t.Phase is { Length: > 0 } phase)
+                w.WriteString("phase", phase);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -108,6 +126,24 @@ public sealed class EfbRadarFeed
                 w.WriteNumberValue(Math.Round(p.LatDeg, 5));
                 w.WriteNumberValue(Math.Round(p.LonDeg, 5));
                 w.WriteStringValue(name);
+                w.WriteEndArray();
+            }
+            w.WriteEndArray();
+        }
+        if (runways is { Count: > 0 })
+        {
+            // Pistas (ADR-220): [lat1, lon1, lat2, lon2, ancho m, cabecera 1, cabecera 2].
+            w.WriteStartArray("rwy");
+            foreach (var r in runways)
+            {
+                w.WriteStartArray();
+                w.WriteNumberValue(Math.Round(r.Primary.Position.LatDeg, 6));
+                w.WriteNumberValue(Math.Round(r.Primary.Position.LonDeg, 6));
+                w.WriteNumberValue(Math.Round(r.Secondary.Position.LatDeg, 6));
+                w.WriteNumberValue(Math.Round(r.Secondary.Position.LonDeg, 6));
+                w.WriteNumberValue(Math.Round(r.WidthM));
+                w.WriteStringValue(r.Primary.Ident);
+                w.WriteStringValue(r.Secondary.Ident);
                 w.WriteEndArray();
             }
             w.WriteEndArray();

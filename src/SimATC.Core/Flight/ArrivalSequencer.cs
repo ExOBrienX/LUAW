@@ -90,11 +90,12 @@ public sealed class ArrivalSequencer
     /// <summary>Lo que se dice por radio (hito de radio de llegadas): (avión, qué pasó).</summary>
     public event Action<AirborneAgent, ArrivalEvent>? Event;
 
-    /// <summary>Separación por estela detrás de <paramref name="leader"/> (NM). Valores OACI Doc 4444 §8.7.3.4 redondeados.</summary>
+    /// <summary>Separación por estela detrás de <paramref name="leader"/> (NM). OACI Doc 4444 §8.7.3.4 con la Enmienda 9 (ADR-229).</summary>
     public static double SpacingNm(WakeCategory leader, WakeCategory follower) => (leader, follower) switch
     {
-        (WakeCategory.Super, WakeCategory.Heavy) => 6,
-        (WakeCategory.Super, _) => 8,
+        (WakeCategory.Super, WakeCategory.Heavy) => 5,
+        (WakeCategory.Super, WakeCategory.Light) => 8,
+        (WakeCategory.Super, _) => 7,
         (WakeCategory.Heavy, WakeCategory.Heavy) => 4,
         (WakeCategory.Heavy, WakeCategory.Medium) => 5,
         (WakeCategory.Heavy, WakeCategory.Light) => 6,

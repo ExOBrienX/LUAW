@@ -97,6 +97,15 @@ public sealed partial class ModelMatcher
         return counts?.Key;
     }
 
+    /// <summary>Estela de un tipo: la más repetida entre sus modelos con el dato leído; null si no hay ninguno.</summary>
+    public WakeCategory? WakeOf(string? icaoType)
+    {
+        if (string.IsNullOrWhiteSpace(icaoType))
+            return null;
+        return _all.Where(m => m.Wake != WakeCategory.Unknown && string.Equals(m.IcaoType, icaoType.Trim(), StringComparison.OrdinalIgnoreCase))
+            .GroupBy(m => m.Wake).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key;
+    }
+
     /// <summary>Envergadura de un tipo (m): la mediana de sus modelos con el dato leído; null si no hay ninguno.</summary>
     public double? WingspanOf(string? icaoType)
     {

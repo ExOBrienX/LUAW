@@ -10,6 +10,14 @@ using SimATC.Sim;
 Console.OutputEncoding = System.Text.Encoding.UTF8; // "°" y acentos en la consola de Windows
 
 // Con --efb-test abre el servidor local de prueba para la app del EFB (V-40, ADR-073).
+// Con --remote-demo abre la segunda pantalla con datos de prueba en 127.0.0.1 (RF-44b, ADR-220).
+if (args.Contains("--remote-demo"))
+    return await RemoteDemoCommand.RunAsync();
+
+// Con --efb-lab [--install | --remove] [--log] prueba la app de LUAW en la EFB (ADR-233).
+if (args.Contains("--efb-lab"))
+    return await EfbLabCommand.RunAsync(args.Contains("--install"), args.Contains("--remove"), args.Contains("--log"));
+
 if (args.Contains("--efb-test"))
     return await EfbTestCommand.RunAsync();
 

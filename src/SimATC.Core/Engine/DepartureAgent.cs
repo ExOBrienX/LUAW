@@ -516,10 +516,12 @@ public sealed class DepartureAgent
                 corners.Add(graph.Position(n));
             corners.AddRange(Tail);
             var taxi = Polyline.Smooth(corners, _perf.Ground.CornerRadiusM);
+            var holdAt = taxi.Project(HoldPosition);
+            var marks = TaxiMarks(graph, taxi, holdAt, tailEdges: Inbound);
             var speed = _ground.SpeedKt;
             _taxi = taxi;
-            _holdAt = taxi.Project(HoldPosition);
-            Marks = TaxiMarks(graph, taxi, _holdAt, tailEdges: Inbound);
+            _holdAt = holdAt;
+            Marks = marks;
             Taxiways = TaxiwaysAlong(graph, taxi, _holdAt);
             if (Phase == DeparturePhase.Taxi)
             {

@@ -142,6 +142,11 @@ public sealed partial class PushbackViewModel : ObservableObject
     /// <summary>La ventana tiene que cerrarse (pushback terminado).</summary>
     public event Action? CloseRequested;
 
+    /// <summary>Cerrar la ventana ya (botón "Cerrar planeador" del móvil).</summary>
+    public event Action? CloseNowRequested;
+
+    public void CloseNow() => CloseNowRequested?.Invoke();
+
     /// <summary>El pushback terminó: aviso y cierre de la ventana unos segundos después.</summary>
     public void Complete(string status)
     {

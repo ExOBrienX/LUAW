@@ -64,6 +64,7 @@ public partial class MainWindow : Window
         {
             (DataContext as ViewModels.MainWindowViewModel)?.SaveAirwayCache();
             (DataContext as ViewModels.MainWindowViewModel)?.DisposeMic();
+            (DataContext as ViewModels.MainWindowViewModel)?.DisposeRemote();
             (DataContext as ViewModels.MainWindowViewModel)?.FlushSessionLog();
             _compact?.Close();
             _radarWindow?.Close();

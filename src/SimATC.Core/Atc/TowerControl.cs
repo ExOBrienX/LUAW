@@ -23,7 +23,8 @@ public enum PilotTowerClearance
 /// </summary>
 public readonly record struct PilotRunwayStatus(int RunwayIndex, string? OccupiedBy, double WakeWaitS, string? SpacingBehind, bool PilotDeparted,
     int AheadCount = 0, bool AtHoldingPoint = true, string? OccupantType = null, bool OccupantDeparting = false,
-    double ArrivalInS = double.PositiveInfinity, double OccupantWakeS = 0)
+    double ArrivalInS = double.PositiveInfinity, double OccupantWakeS = 0, bool LinkedBusy = false,
+    double LinkedArrivalInS = double.PositiveInfinity)
 {
     /// <summary>
     /// La próxima llegada a esa pista está lo bastante lejos para que el piloto entre, se alinee y despegue (ADR-129: en
@@ -37,21 +38,35 @@ public readonly record struct PilotRunwayStatus(int RunwayIndex, string? Occupie
     public bool ArrivalAllowsRoll => ArrivalInS >= TowerControl.TakeoffBeforeArrivalS;
 
     /// <summary>La pista está libre y el piloto es el siguiente: puede alinearse.</summary>
-    public bool Free => OccupiedBy is null && AheadCount == 0 && AtHoldingPoint;
-    public bool TakeoffClear => Free && WakeWaitS <= 0 && SpacingBehind is null;
+    /// Tampoco con una pista dependiente en uso (ADR-228): la espera no nombra a nadie, porque no está en su pista.
+    public bool Free => OccupiedBy is null && !LinkedBusy && AheadCount == 0 && AtHoldingPoint;
+    /// <summary>Además, sin estela ni separación pendientes ni una llegada cerca a una pista que cruza o converge.</summary>
+    public bool TakeoffClear => Free && WakeWaitS <= 0 && SpacingBehind is null && LinkedArrivalInS >= TowerControl.TakeoffBeforeArrivalS;
 }
 
 /// <summary>
 /// Torre (ADR-021): dueña de la pista. Autoriza a alinearse con la pista libre y a despegar con la separación de la
-/// salida anterior (6000 ft por la pista, FAA JO 7110.65 §3-9-6) y por estela (2 min detrás de un pesado). En la etapa 3
+/// salida anterior (6000 ft por la pista, FAA JO 7110.65 §3-9-6) y por estela (<see cref="DepartureWakeS"/>). En la etapa 3
 /// autoriza en silencio; en la etapa 4 lo dirá por su frecuencia ("line up and wait", "cleared for take-off").
 /// </summary>
 public sealed class TowerControl
 {
     /// <summary>Separación por la pista entre salidas: 6000 ft (FAA JO 7110.65 §3-9-6).</summary>
     public const double DepartureSpacingM = 1829;
-    /// <summary>Tiempo detrás de un pesado para un avión más liviano (estela, 2 min).</summary>
-    public const double WakeDelayS = 120;
+    /// <summary>
+    /// Espera por estela entre dos salidas (s, desde que despega la primera): OACI Doc 4444 §5.8.3.1 con la Enmienda 9 (2020), para
+    /// la misma pista, paralelas a menos de 760 m o trayectorias que se cruzan. Sin dato de estela, como media.
+    /// </summary>
+    public static double DepartureWakeS(WakeCategory leader, WakeCategory follower) => (leader, follower) switch
+    {
+        (WakeCategory.Super, WakeCategory.Super) => 0,
+        (WakeCategory.Super, WakeCategory.Heavy) => 120,
+        (WakeCategory.Super, _) => 180,
+        (WakeCategory.Heavy, WakeCategory.Heavy or WakeCategory.Super) => 0,
+        (WakeCategory.Heavy, _) => 120,
+        (WakeCategory.Medium or WakeCategory.Unknown, WakeCategory.Light) => 120,
+        _ => 0,
+    };
 
     /// <summary>Pista mínima por delante para volver a despegar después de abortar (m). APROXIMADO.</summary>
     public const double MinTakeoffRemainingM = 1500;
@@ -140,6 +155,16 @@ public sealed class TowerControl
     private int _pilotRunway = -1;
     private PilotTowerClearance _pilotClearance;
     private int _pilotDepartedRunway = -1;
+    private double _pilotLiftoffTime;
+    private volatile WakeCategory _pilotWake = WakeCategory.Medium;
+
+    /// <summary>Estela del avión del piloto (la de su tipo; sin saberlo, media).</summary>
+    public WakeCategory PilotWake
+    {
+        get => _pilotWake;
+        set => _pilotWake = value;
+    }
+
     private PilotRunwayStatus _pilotStatus = new(-1, null, 0, null, false);
     private GeoPoint? _pilotHoldingPoint;
     private double? _pilotQueuedAt;
@@ -390,12 +415,26 @@ public sealed class TowerControl
         for (var i = 0; i < agents.Count; i++)
         {
             var a = agents[i];
-            if (a.Phase != DeparturePhase.Taxi || a.PendingCrossing is not { } c || a.CrossingsCleared > a.CrossingsDone
-                || a.TaxiProgress < c.HoldS - 80)
+            if (a.Phase != DeparturePhase.Taxi || a.PendingCrossing is not { } c)
+                continue;
+            if (a.CrossingsCleared > a.CrossingsDone)
+            {
+                // Autorizado pero todavía fuera y la pista ya es del piloto: si alcanza a frenar, espera (ADR-227).
+                if (a.CrossingRunway < 0 && PilotCleared(c.RunwayIndex) && a.TaxiProgress + StopDistanceM(a) < c.HoldS)
+                    a.CrossingsCleared = a.CrossingsDone;
+                continue;
+            }
+            if (a.TaxiProgress < c.HoldS - 80)
+                continue;
+            // Detrás del piloto no llega al punto de espera: autorizarlo solo le cerraría la pista al piloto (ADR-227).
+            if (a.Hold == HoldKind.UserAircraft && BlockedBeforeCrossing(a, c))
                 continue;
             // Varios a la vez (por distintas calles o uno detrás de otro), como hace una torre en el hueco entre dos salidas:
             // solo frenan los que usan la pista (alineados, despegando o aterrizando), no los otros que cruzan.
             if (RunwayBusy(c.RunwayIndex, a, agents, crossersBlock: false) || ArrivalSeconds(c.RunwayIndex) < CrossBeforeArrivalS)
+                continue;
+            // El piloto ya autorizado a alinearse o despegar tiene la pista aunque todavía no haya entrado.
+            if (PilotCleared(c.RunwayIndex))
                 continue;
             if (user is { } u && a.Graph?.Runways is { } rw && InsideRunway(a, rw[c.RunwayIndex], a.Projection.ToLocal(u.Position), 5))
                 continue;
@@ -403,6 +442,17 @@ public sealed class TowerControl
             Log?.Invoke(Tr.F("{0}: autorizado a cruzar la pista {1}.", a.Callsign, c.Ident));
         }
     }
+
+    /// <summary>Lo que recorre rodando hasta detenerse con un frenado suave (m), con margen.</summary>
+    private static double StopDistanceM(DepartureAgent a)
+    {
+        var mps = a.SpeedKt * 0.514444;
+        return mps * mps / (2 * 0.5) + 10;
+    }
+
+    /// <summary>¿El piloto u otro avión no lo dejan llegar al punto de espera de ese cruce?</summary>
+    private static bool BlockedBeforeCrossing(DepartureAgent a, RunwayCrossing c) =>
+        a.SpeedKt < 1 && a.Hold is HoldKind.UserAircraft or HoldKind.Traffic or HoldKind.Intersection && a.TaxiLimitS < c.HoldS;
 
     /// <summary>¿Alguien usa la pista? Salidas en ella, una llegada que no la libró o alguien cruzándola (menos <paramref name="except"/>).</summary>
     private static bool RunwayBusy(int runwayIndex, DepartureAgent? except, IReadOnlyList<DepartureAgent> agents, bool crossersBlock = true)
@@ -439,7 +489,7 @@ public sealed class TowerControl
 
     /// <summary>
     /// Registra el despegue del piloto (autorizado y ya no en tierra) y publica el estado de su pista con las mismas
-    /// reglas que <see cref="RunwayFree"/> y <see cref="TakeoffClear"/>. El piloto se considera de estela media.
+    /// reglas que <see cref="RunwayFree"/> y <see cref="TakeoffClear"/>, con la estela de su avión (<see cref="PilotWake"/>).
     /// </summary>
     private void UpdatePilot(IReadOnlyList<DepartureAgent> agents, GroundObstacle? user)
     {
@@ -451,6 +501,7 @@ public sealed class TowerControl
             if (_pilotClearance == PilotTowerClearance.Takeoff && user is null && PilotPosition is not null)
             {
                 _pilotDepartedRunway = r;
+                _pilotLiftoffTime = _time;
                 _pilotClearance = PilotTowerClearance.None;
                 Log?.Invoke(Tr.F("Piloto: despegó de la pista {0}.", RunwayName(agents, r)));
             }
@@ -461,12 +512,26 @@ public sealed class TowerControl
             // Ocupada: un IA en la pista, o uno ya autorizado a alinearse (aunque todavía no lo haya dicho la radio ni
             // se haya movido: si no, el piloto y él se alineaban a la vez, prueba de Marco 2026-10-31).
             DepartureAgent? occupant = null;
+            var linkedBusy = false;
+            var linkedDep = LinkedDepartures(r);
+            var linkedArr = LinkedArrivals(r);
             var ahead = 0;
             for (var j = 0; j < agents.Count; j++)
             {
                 var o = agents[j];
-                if (o.RunwayIndex != r)
+                // Un IA autorizado a cruzar su pista (o cruzándola) también la ocupa, como en RunwayFree.
+                // Pero no el que está parado antes de llegar a ella (detrás del piloto, por ejemplo): se esperarían para siempre.
+                if (o.Phase == DeparturePhase.Taxi && o.PendingCrossing is { } cross && cross.RunwayIndex == r && o.CrossingsCleared > o.CrossingsDone
+                    && (o.CrossingRunway == r || !BlockedBeforeCrossing(o, cross)))
+                {
+                    occupant ??= o;
                     continue;
+                }
+                if (o.RunwayIndex != r)
+                {
+                    linkedBusy |= UsesLinkedRunway(o, linkedDep, linkedArr);
+                    continue;
+                }
                 if (OnRunway(o) || o.Phase == DeparturePhase.HoldingShort && (o.Clearances & ClearanceKind.LineUp) != 0)
                     occupant ??= o;
                 else if (o.Phase == DeparturePhase.HoldingShort && _holdingSince.TryGetValue(o.ObjectId, out var since)
@@ -476,20 +541,35 @@ public sealed class TowerControl
             var occupiedBy = occupant?.Callsign;
             var wakeWait = 0.0;
             string? spacing = null;
-            if (_lastDeparture.TryGetValue(r, out var last))
-            {
-                if (last.Wake is WakeCategory.Heavy or WakeCategory.Super)
-                    wakeWait = Math.Max(0, WakeDelayS - (_time - last.LiftoffTime));
-                if (last.Agent.Phase != DeparturePhase.Departed && PilotPosition is { } pp
-                    && LocalPoint.Distance(last.Agent.Position, last.Agent.Projection.ToLocal(pp)) < DepartureSpacingM)
-                    spacing = last.Agent.Callsign;
-            }
+            PilotSpacing(r, ref wakeWait, ref spacing);
+            foreach (var l in linkedDep)
+                PilotSpacing(l, ref wakeWait, ref spacing);
+            var linkedArrival = double.PositiveInfinity;
+            foreach (var l in linkedArr)
+                linkedArrival = Math.Min(linkedArrival, ArrivalSeconds(l));
             _pilotStatus = new PilotRunwayStatus(r, occupiedBy, wakeWait, spacing, _pilotDepartedRunway == r, ahead,
                 _pilotQueuedAt is not null || _pilotHoldingPoint is null, occupant?.TypeDesignator,
                 occupant?.Phase is DeparturePhase.TakeoffRoll or DeparturePhase.Rotation, ArrivalSeconds(r),
-                occupant?.Wake is WakeCategory.Heavy or WakeCategory.Super ? WakeDelayS : 0);
+                occupant is { Phase: not DeparturePhase.Taxi, Inbound: false } ? DepartureWakeS(occupant.Wake, PilotWake) : 0, linkedBusy, linkedArrival);
         }
     }
+
+    /// <summary>Estela y separación del piloto con la última salida de una pista (la suya o una dependiente).</summary>
+    private void PilotSpacing(int runwayIndex, ref double wakeWait, ref string? spacing)
+    {
+        if (!_lastDeparture.TryGetValue(runwayIndex, out var last))
+            return;
+        wakeWait = Math.Max(wakeWait, DepartureWakeS(last.Wake, PilotWake) - (_time - last.LiftoffTime));
+        if (last.Agent.Phase != DeparturePhase.Departed && PilotPosition is { } pp
+            && LocalPoint.Distance(last.Agent.Position, last.Agent.Projection.ToLocal(pp)) < DepartureSpacingM)
+            spacing ??= last.Agent.Callsign;
+    }
+
+    /// <summary>¿<paramref name="o"/> usa una pista dependiente: sale por una que se turna o no libró una de llegadas que cruza?</summary>
+    private static bool UsesLinkedRunway(DepartureAgent o, int[] linkedDep, int[] linkedArr) =>
+        !o.Inbound && Contains(linkedDep, o.RunwayIndex)
+            && (OnRunway(o) || o.Phase == DeparturePhase.HoldingShort && (o.Clearances & ClearanceKind.LineUp) != 0)
+        || o.OnRunwayInbound && Contains(linkedArr, o.RunwayIndex);
 
     /// <summary>
     /// El piloto tiene la pista de <paramref name="a"/>: está autorizado a alinearse o despegar, o llegó antes que
@@ -512,18 +592,42 @@ public sealed class TowerControl
         }
     }
 
+    /// <summary>
+    /// El piloto está autorizado en una pista de salidas dependiente. El IA ya alineado solo espera si el piloto despega: con el
+    /// piloto alineado sale primero el IA (si no, se esperarían los dos).
+    /// </summary>
+    private bool PilotHasLinkedRunway(DepartureAgent a)
+    {
+        lock (_pilotLock)
+        {
+            return (_pilotClearance == PilotTowerClearance.Takeoff || _pilotClearance == PilotTowerClearance.LineUp && !OnRunway(a))
+                && Contains(LinkedDepartures(a.RunwayIndex), _pilotRunway);
+        }
+    }
+
     private bool PilotCleared(int runway)
     {
         lock (_pilotLock)
             return _pilotRunway == runway && _pilotClearance is PilotTowerClearance.LineUp or PilotTowerClearance.Takeoff;
     }
 
-    /// <summary>El piloto despegó de la pista de <paramref name="a"/> y todavía está a menos de 6000 ft de él.</summary>
+    /// <summary>¿El piloto despegó de la pista de <paramref name="a"/> o de una dependiente?</summary>
+    private bool PilotDepartedBefore(DepartureAgent a) =>
+        _pilotDepartedRunway >= 0 && (_pilotDepartedRunway == a.RunwayIndex || Contains(LinkedDepartures(a.RunwayIndex), _pilotDepartedRunway));
+
+    /// <summary>Lo que le falta a <paramref name="a"/> por la estela del piloto que despegó antes (s).</summary>
+    private double PilotWakeLeftS(DepartureAgent a)
+    {
+        lock (_pilotLock)
+            return PilotDepartedBefore(a) ? DepartureWakeS(PilotWake, a.Wake) - (_time - _pilotLiftoffTime) : 0;
+    }
+
+    /// <summary>El piloto despegó de la pista de <paramref name="a"/> (o una dependiente) y todavía está a menos de 6000 ft de él.</summary>
     private bool PilotTooClose(DepartureAgent a)
     {
         lock (_pilotLock)
         {
-            return _pilotDepartedRunway == a.RunwayIndex && PilotPosition is { } pp
+            return PilotDepartedBefore(a) && PilotPosition is { } pp
                 && LocalPoint.Distance(a.Projection.ToLocal(pp), a.Position) < DepartureSpacingM;
         }
     }
@@ -673,9 +777,7 @@ public sealed class TowerControl
             }
             // Pista dependiente: ocupada (alguien despegando, alineado o una llegada sin librarla) cuenta como la propia.
             if (!ReferenceEquals(o, a) && o.RunwayIndex != a.RunwayIndex
-                && (Contains(LinkedDepartures(a.RunwayIndex), o.RunwayIndex) && !o.Inbound
-                    && (OnRunway(o) || o.Phase == DeparturePhase.HoldingShort && (o.Clearances & ClearanceKind.LineUp) != 0)
-                    || o.OnRunwayInbound && Contains(LinkedArrivals(a.RunwayIndex), o.RunwayIndex)))
+                && UsesLinkedRunway(o, LinkedDepartures(a.RunwayIndex), LinkedArrivals(a.RunwayIndex)))
             {
                 a.Hold = HoldKind.Runway;
                 a.RunwayHold = RunwayHold.Occupied;
@@ -689,7 +791,7 @@ public sealed class TowerControl
             a.RunwayHold = RunwayHold.UserOnRunway;
             return false;
         }
-        if (PilotHasRunway(a))
+        if (PilotHasRunway(a) || PilotHasLinkedRunway(a))
         {
             a.Hold = HoldKind.Runway;
             a.RunwayHold = RunwayHold.PilotTurn;
@@ -712,6 +814,12 @@ public sealed class TowerControl
         if (user is null && PilotTooClose(a))
         {
             a.Hold = HoldKind.DepartureSeparation;
+            return false;
+        }
+        if (PilotWakeLeftS(a) is > 0 and var pilotWake)
+        {
+            a.Hold = HoldKind.Wake;
+            a.HoldLeftS = pilotWake;
             return false;
         }
         if (!DepartureSpacingOk(a, a.RunwayIndex))
@@ -739,13 +847,12 @@ public sealed class TowerControl
     {
         if (!_lastDeparture.TryGetValue(runwayIndex, out var last) || ReferenceEquals(last.Agent, a))
             return true;
-        // Estela: 2 min detrás de un pesado para uno más liviano.
-        var heavy = last.Wake is WakeCategory.Heavy or WakeCategory.Super;
-        if (heavy && a.Wake is not (WakeCategory.Heavy or WakeCategory.Super) && _time - last.LiftoffTime < WakeDelayS)
+        var wakeLeft = DepartureWakeS(last.Wake, a.Wake) - (_time - last.LiftoffTime);
+        if (wakeLeft > 0)
         {
             a.Hold = HoldKind.Wake;
             a.HoldFor = last.Agent.ObjectId;
-            a.HoldLeftS = WakeDelayS - (_time - last.LiftoffTime);
+            a.HoldLeftS = wakeLeft;
             return false;
         }
         // El anterior en el aire y a 6000 ft por la pista (si ya se retiró del motor, está lejos).

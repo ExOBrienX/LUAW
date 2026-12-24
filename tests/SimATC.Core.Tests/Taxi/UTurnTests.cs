@@ -9,8 +9,7 @@ namespace SimATC.Core.Tests.Taxi;
 /// <summary>ADR-171 (KMIA 2026-11-25): AAL1335 dejó la pista hacia el este y dio media vuelta en la misma calle.</summary>
 public class UTurnTests
 {
-    private static AirportData Load(string icao) =>
-        AirportCache.Deserialize(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", icao + ".json")))!.Airport;
+    private static AirportData Load(string icao) => SimAirports.Load(icao + ".json");
 
     [Theory]
     [InlineData("SCEL")]

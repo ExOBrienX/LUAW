@@ -591,6 +591,39 @@ public class PilotSessionTests
         Assert.Equal(c.Text, s.OnPilotMessage("say again LAN205", Delivery, 101).Single().Text);
     }
 
+    /// <summary>
+    /// Reporte de LEAS (2026-12-07): "¿cómo me recibe?" justo después de una colación correcta. El llamado esperaba en la cola
+    /// de la frecuencia mientras el piloto colacionaba (ADR-240).
+    /// </summary>
+    [Fact]
+    public void A_queued_recall_is_dropped_when_the_pilot_reads_back()
+    {
+        var (s, _) = Session();
+        var clearance = s.OnPilotMessage("LAN205 request clearance to SCIE", Delivery, 0).Single();
+        Assert.False(s.IsStale(clearance));
+        var recall = s.Tick(PilotSession.TextRecallAfterS).Single();
+        Assert.True(recall.IsRecall);
+        Assert.False(s.IsStale(recall));
+        s.OnPilotMessage(s.Suggestions()[0].Text, Delivery, PilotSession.TextRecallAfterS + 2);
+        Assert.False(s.AwaitingReadback);
+        Assert.True(s.IsStale(recall));
+        Assert.False(s.IsStale(clearance));
+    }
+
+    [Fact]
+    public void No_recall_while_the_pilot_is_talking()
+    {
+        var (s, _) = Session();
+        s.OnPilotMessage("LAN205 request clearance to SCIE", Delivery, 0);
+        for (var t = 40.0; t <= 60; t++)
+        {
+            s.PilotTalking(t);
+            Assert.Empty(s.Tick(t));
+        }
+        Assert.Empty(s.Tick(60 + PilotSession.AfterTalkingS - 1));
+        Assert.True(s.Tick(60 + PilotSession.AfterTalkingS).Single().IsRecall);
+    }
+
     [Fact]
     public void The_time_to_read_back_counts_from_when_the_pilot_sees_the_message()
     {
@@ -863,7 +896,7 @@ public class PilotSessionTests
         var live = new Live();
         var (s, tower, r17) = AtTheHoldingPoint(live);
         live.Runway = new PilotRunwayStatus(r17, "AAL79", 0, "AAL79", false, OccupantType: "B77W", OccupantDeparting: true,
-            ArrivalInS: 240, OccupantWakeS: TowerControl.WakeDelayS);
+            ArrivalInS: 240, OccupantWakeS: TowerControl.DepartureWakeS(SimATC.Core.Fleet.WakeCategory.Heavy, SimATC.Core.Fleet.WakeCategory.Medium));
         var hold = s.OnPilotMessage("Santiago Tower, LAN205, holding point runway 17R, ready for departure", tower, 20).Single();
         Assert.Contains("hold short", hold.Text);
         Assert.Empty(s.OnPilotMessage("Holding short runway 17R, LAN205", tower, 24));

@@ -307,6 +307,9 @@ public sealed class TaxiGraph
     /// </summary>
     public const bool OuterLaneFlow = false;
 
+    /// <summary>La segunda calle, a lo más a tantas franjas de 30 m de la primera (300 m). APROXIMADO.</summary>
+    public const int OuterLaneMaxBands = 10;
+
     // Rumbo preferido de cada tramo con sentido (clave: nodo menor << 32 | mayor). Se reemplaza entero (lo leen otros hilos).
     private Dictionary<long, double> _flow = [];
 
@@ -383,17 +386,22 @@ public sealed class TaxiGraph
 
     /// <summary>
     /// Sentidos para varias pistas de salida a la vez (paralelas en uso): la unión; una calle a la que dos pistas le piden
-    /// sentidos opuestos queda sin sentido.
+    /// sentidos opuestos queda sin sentido. Con <paramref name="arrivalEnds"/>, también las calles paralelas a una pista de
+    /// llegadas por las que las salidas van a otra que no es paralela (<see cref="DeparturesFollowLanding"/>, ADR-237).
     /// </summary>
-    public void SetFlows(IReadOnlyList<(int Runway, bool Primary)> ends)
+    public void SetFlows(IReadOnlyList<(int Runway, bool Primary)> ends, IReadOnlyList<(int Runway, bool Primary)>? arrivalEnds = null)
     {
+        var departures = ends.Count;
+        if (arrivalEnds is not null)
+            ends = [.. ends, .. arrivalEnds.Where(a => !ends.Contains(a) && DeparturesFollowLanding(a, ends))];
         var merged = new Dictionary<long, double>();
         var conflicted = new HashSet<long>();
-        foreach (var (runway, primary) in ends)
+        for (var k = 0; k < ends.Count; k++)
         {
+            var (runway, primary) = ends[k];
             if (runway < 0 || runway >= _airport.Runways.Count)
                 continue;
-            foreach (var (key, want) in FlowFor(runway, primary))
+            foreach (var (key, want) in FlowFor(runway, primary, OuterLaneFlow || k >= departures))
             {
                 if (merged.TryGetValue(key, out var have) && Math.Abs(GeoMath.AngleDiffDeg(have, want)) > 90)
                     conflicted.Add(key);
@@ -406,7 +414,52 @@ public sealed class TaxiGraph
         _flow = merged;
     }
 
-    private Dictionary<long, double> FlowFor(int runwayIndex, bool primaryEnd)
+    /// <summary>
+    /// ¿Las salidas ruedan a lo largo de esta pista de llegadas, en el sentido del aterrizaje, hacia una pista que no es
+    /// paralela? (ADR-237, Fráncfort: llegadas por las 25 y salidas por la 18, al oeste). Las llegadas vuelven de frente: sin
+    /// repartir las dos calles paralelas, todos usaban la N y las salidas esperaban en su puesto sin fin. La más cercana a la
+    /// pista es para las llegadas que vuelven y la siguiente para las salidas, lo mismo que calcula <see cref="FlowFor"/>.
+    /// </summary>
+    private bool DeparturesFollowLanding((int Runway, bool Primary) arrival, IReadOnlyList<(int Runway, bool Primary)> departures)
+    {
+        if (departures.Count == 0 || arrival.Runway < 0 || arrival.Runway >= _airport.Runways.Count)
+            return false;
+        var landing = _airport.Runways[arrival.Runway];
+        var heading = (arrival.Primary ? landing.Primary : landing.Secondary).HeadingTrueDeg;
+        double along = 0;
+        var gates = 0;
+        for (var i = 0; i < _airport.Parkings.Count; i++)
+        {
+            if (_airport.Parkings[i].Type is not (ParkingType.GateSmall or ParkingType.GateMedium or ParkingType.GateHeavy or ParkingType.GateExtra))
+                continue;
+            along += AlongM(_positions[ParkingNode(i)], heading);
+            gates++;
+        }
+        if (gates == 0)
+            return false;
+        along /= gates;
+        foreach (var (runway, primary) in departures)
+        {
+            if (runway < 0 || runway >= _airport.Runways.Count)
+                return false;
+            var end = primary ? _airport.Runways[runway].Primary : _airport.Runways[runway].Secondary;
+            var off = Math.Abs(GeoMath.AngleDiffDeg(end.HeadingTrueDeg, heading));
+            if (Math.Min(off, 180 - off) <= FlowParallelDeg || AlongM(Projection.ToLocal(end.Position), heading) - along < FlowAlongMinM)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Lo que ruedan las salidas a lo largo de la pista de llegadas para repartir sus calles (m). APROXIMADO.</summary>
+    public const double FlowAlongMinM = 1000;
+
+    private static double AlongM(LocalPoint p, double headingDeg)
+    {
+        var h = headingDeg * GeoMath.DegToRad;
+        return p.EastM * Math.Sin(h) + p.NorthM * Math.Cos(h);
+    }
+
+    private Dictionary<long, double> FlowFor(int runwayIndex, bool primaryEnd, bool outerLane)
     {
         var r = _airport.Runways[runwayIndex];
         var takeoffHeading = primaryEnd ? r.Primary.HeadingTrueDeg : r.Secondary.HeadingTrueDeg;
@@ -452,13 +505,14 @@ public sealed class TaxiGraph
             if (lanes.Count == 0 && !hasStandby)
                 continue;
             int? inner = lanes.Count > 0 ? lanes[0].Key : null;
-            var outer = hasStandby || inner is null ? null : lanes.FirstOrDefault(g => g.Key - inner.Value >= 2)?.Key;
+            var outer = hasStandby || inner is null ? null : lanes.Where(g => g.Key - inner.Value is >= 2 and <= OuterLaneMaxBands)
+                .MaxBy(g => g.Sum(x => x.Length))?.Key; // la calle entera, no un pedazo corto en medio (EDDF: N, no L-NORTH)
             foreach (var x in parallel.Where(x => Math.Sign(x.Cross) == side))
             {
                 var band = (int)Math.Round(Math.Abs(x.Cross) / 30);
                 double? want = x.Standby ? takeoffHeading
                     : inner is { } i && Math.Abs(band - i) <= 1 ? toStart
-                    : OuterLaneFlow && outer is { } o && Math.Abs(band - o) <= 1 ? takeoffHeading : null;
+                    : outerLane && outer is { } o && Math.Abs(band - o) <= 2 ? takeoffHeading : null;
                 if (want is { } w)
                     flow[EdgeKey(x.A, x.B)] = w;
             }

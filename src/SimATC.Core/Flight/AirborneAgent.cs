@@ -483,6 +483,9 @@ public sealed class AirborneAgent
 
     private double _holdEntryRemainingM;
 
+    // El punto de la ruta donde espera: por ahí sigue al salir.
+    private int _holdIndex;
+
     /// <summary>Un avión en espera va detrás de los que ya salieron de ella a menos de esto (m, 3 NM). APROXIMADO.</summary>
     public const double HoldSequenceBehindM = 3 * UnitConversions.MetersPerNauticalMile;
 
@@ -556,6 +559,7 @@ public sealed class AirborneAgent
         _holdEntryRemainingM = RemainingM;
         _holdTurnSign = 1; // a la derecha: espera estándar
         HoldFixName = "";
+        _holdIndex = _target;
         _holdFix = GeoMath.Destination(_pos, _heading, 5 * UnitConversions.MetersPerNauticalMile);
         for (var j = _target; j < _path.Count; j++)
         {
@@ -566,6 +570,7 @@ public sealed class AirborneAgent
             {
                 _holdFix = p.Position;
                 HoldFixName = p.Name;
+                _holdIndex = j;
                 break;
             }
         }
@@ -756,7 +761,9 @@ public sealed class AirborneAgent
     {
         if (Phase != FlightPhase.Holding)
             return;
-        _target = _path.NearestAhead(_pos, Math.Max(0, _target - 1));
+        // Sigue desde el fijo de la espera, en orden. Antes buscaba el punto más cercano de toda la ruta: si pasaba por encima del
+        // aeropuerto, saltaba al umbral 8700 ft más arriba e hizo motor y al aire (GEC8479, EDDF 2026-12-15; ADR-237).
+        _target = Math.Clamp(_holdIndex, 0, Math.Max(0, _path.Count - 1));
         Next(FlightPhase.Descent);
     }
 

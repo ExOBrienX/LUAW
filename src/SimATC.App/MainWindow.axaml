@@ -144,6 +144,9 @@
                             IsVisible="{Binding ShowStartTraffic}"
                             Classes="primary"
                             ToolTip.Tip="{app:T 'Estaciona aviones y arranca las salidas, llegadas y vuelos alrededor tuyo (al abrir LUAW no se inyecta nada)'}" />
+                    <Button Content="{app:T 'Parar tráfico'}" Command="{Binding StopTrafficCommand}" VerticalAlignment="Center"
+                            IsVisible="{Binding ShowStopTraffic}"
+                            ToolTip.Tip="{app:T 'Detiene el tráfico y borra del simulador todos los aviones de LUAW, sin cerrar la app'}" />
                     <Button Content="{app:T 'Panel compacto'}" Command="{Binding OpenCompactCommand}" VerticalAlignment="Center"
                             ToolTip.Tip="{app:T 'Ventana pequeña con la frecuencia, para tenerla encima del simulador'}" />
                     <TextBlock Text="{Binding UtcTime}" Classes="mono" FontSize="15" Foreground="{StaticResource TextMain}" VerticalAlignment="Center" />
@@ -779,6 +782,73 @@
                                         <TextBlock TextWrapping="Wrap" Text="{app:T 'Respetar las pistas del plan de SimBrief'}" />
                                     </CheckBox>
                                     <CheckBox Content="{app:T 'Sonido corto cuando el ATC me habla'}" IsChecked="{Binding MessageSound}" />
+                                </StackPanel>
+                            </Border>
+                            <!-- Segunda pantalla en el móvil (RF-44b, ADR-220). -->
+                            <Border Classes="card">
+                                <StackPanel Spacing="12">
+                                    <StackPanel Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock Classes="h2" TextWrapping="Wrap" Text="{app:T 'Segunda pantalla (móvil o tablet)'}" />
+                                            <Border Grid.Column="1" Classes="chip"><TextBlock FontSize="12" Foreground="{StaticResource Warn}" Text="{app:T 'Experimental'}" /></Border>
+                                        </Grid>
+                                        <TextBlock Classes="label" TextWrapping="Wrap"
+                                                   Text="{app:T 'El radar con tu ruta y el tráfico, la radio, el plan y el pushback en el navegador del móvil, en la misma red wifi y sin instalar nada. Es un apoyo: puede fallar o ir más lento que esta ventana.'}" />
+                                    </StackPanel>
+                                    <CheckBox Content="{app:T 'Activar la segunda pantalla'}" IsChecked="{Binding RemoteScreen}" />
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" IsVisible="{Binding RemoteUrl, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                        <Border Background="White" CornerRadius="8" Padding="8" VerticalAlignment="Top">
+                                            <Image Source="{Binding RemoteQr}" Width="180" Height="180" RenderOptions.BitmapInterpolationMode="None" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="8">
+                                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource TextBody}"
+                                                       Text="{app:T 'Escanea el código con la cámara del móvil o escribe esta dirección en su navegador:'}" />
+                                            <SelectableTextBlock Text="{Binding RemoteUrl}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <SelectableTextBlock Text="{Binding RemoteAlternatives}" Foreground="{StaticResource TextBody}" TextWrapping="Wrap"
+                                                                 IsVisible="{Binding RemoteAlternatives, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource TextDim}"
+                                                       Text="{app:T 'La primera vez Windows pregunta si LUAW puede usar la red: permite las redes privadas. El enlace lleva una clave: no lo compartas.'}" />
+                                            <Button Content="{app:T 'Cambiar la clave'}" Command="{Binding NewRemoteKeyCommand}" HorizontalAlignment="Left"
+                                                    ToolTip.Tip="{app:T 'Desconecta los móviles conectados; hay que escanear el código nuevo.'}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="{Binding RemoteStatus}" Foreground="{StaticResource TextDim}" TextWrapping="Wrap"
+                                               IsVisible="{Binding RemoteScreen}" />
+                                </StackPanel>
+                            </Border>
+                            <!-- LUAW dentro del simulador (ADR-236): la app de la EFB y la ventana de la barra. -->
+                            <Border Classes="card">
+                                <StackPanel Spacing="12">
+                                    <StackPanel Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBlock Classes="h2" TextWrapping="Wrap" Text="{app:T 'LUAW dentro del simulador'}" />
+                                            <Border Grid.Column="1" Classes="chip"><TextBlock FontSize="12" Foreground="{StaticResource Warn}" Text="{app:T 'Experimental'}" /></Border>
+                                        </Grid>
+                                        <TextBlock Classes="label" TextWrapping="Wrap"
+                                                   Text="{app:T 'La misma pantalla que el móvil, dentro de MSFS 2024. LUAW tiene que estar abierta en este PC; al instalar se enciende la segunda pantalla. Puede fallar o ir más lento que esta ventana.'}" />
+                                    </StackPanel>
+                                    <ItemsControl ItemsSource="{Binding SimPackages}">
+                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Spacing="12" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SimPackageItem">
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                        <TextBlock Classes="label" Text="{Binding Detail}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding Status}" Foreground="{StaticResource TextBody}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                        <Button Content="{Binding InstallText}" IsVisible="{Binding CanInstall}"
+                                                                Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).InstallSimPackageCommand}" CommandParameter="{Binding}" />
+                                                        <Button Content="{app:T 'Quitar'}" IsVisible="{Binding CanRemove}"
+                                                                Command="{Binding $parent[ItemsControl].((vm:MainWindowViewModel)DataContext).RemoveSimPackageCommand}" CommandParameter="{Binding}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Text="{Binding SimPackagesMessage}" TextWrapping="Wrap" Foreground="{StaticResource Accent}"
+                                               IsVisible="{Binding SimPackagesMessage, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                 </StackPanel>
                             </Border>
                             <Border Classes="card">

@@ -427,13 +427,13 @@ public sealed partial class MainWindowViewModel
             if (idents.Contains(ident))
                 ends.Add((i, p));
         }
-        graph.SetFlows(ends);
         var arrEnds = new List<(int, bool)>();
         foreach (var (ident, i, p) in _runwayEnds)
         {
             if (arrivals.Contains(ident))
                 arrEnds.Add((i, p));
         }
+        graph.SetFlows(ends, arrEnds);
         graph.SetArrivalExitFlows(arrEnds);
         RadarFlowArrows = graph.FlowArrows();
         if (ends.Count > 0)

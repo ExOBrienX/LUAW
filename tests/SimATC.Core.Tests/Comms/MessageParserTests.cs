@@ -9,6 +9,26 @@ public class MessageParserTests
 
     private static ParsedMessage P(string text) => MessageParser.Parse(text, Callsign);
 
+    // Prueba de Marco (2026-12-08): el reconocedor escribió la telefonía como suena en español y LUAW pedía repetir el
+    // distintivo una y otra vez. TEST DATA: formas de DLH310 como las arma AirlineTelephony.
+    private static readonly string[] Lufthansa = ["dlh310", "dlh 310", "lufthansa 310"];
+
+    [Theory]
+    [InlineData("Luftanza 310.")]
+    [InlineData("Loftanza 3-1-0.")]
+    [InlineData("Santiago Autorizaciones, Lufthanza tres uno cero, solicito autorización IFR a SCIE")]
+    [InlineData("Lufthansa 310")]
+    public void Callsign_telephony_that_sounds_the_same_counts(string text) =>
+        Assert.True(MessageParser.Parse(text, Lufthansa).HasCallsign, text);
+
+    [Theory]
+    [InlineData("Luftanza 311")]       // otro número: otro avión
+    [InlineData("Lufthansa")]          // sin número
+    [InlineData("Condor 310")]         // otra aerolínea
+    [InlineData("Luft 310")]           // muy distinto
+    public void Callsign_telephony_needs_the_same_number_and_a_close_sound(string text) =>
+        Assert.False(MessageParser.Parse(text, Lufthansa).HasCallsign, text);
+
     [Fact]
     public void Clearance_request_in_several_forms()
     {
